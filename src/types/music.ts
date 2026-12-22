@@ -18,6 +18,5 @@ export interface Song {
   tempoBpm?: number;
   favorite: boolean;
   midiData?: ArrayBuffer;
-  /** Auto-imported lyrics saved with this song */
   lyrics?: LyricLine[];
 }
