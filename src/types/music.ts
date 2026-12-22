@@ -1,5 +1,10 @@
 export type SongFormat = 'MIDI' | 'AUDIO' | 'VIDEO';
 
+export interface LyricLine {
+  time: number;
+  text: string;
+}
+
 export interface Song {
   id: string;
   title: string;
@@ -13,4 +18,6 @@ export interface Song {
   tempoBpm?: number;
   favorite: boolean;
   midiData?: ArrayBuffer;
+  /** Auto-imported lyrics saved with this song */
+  lyrics?: LyricLine[];
 }

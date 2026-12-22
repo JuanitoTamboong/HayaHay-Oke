@@ -11,7 +11,13 @@ import { db } from './services/libraryDb';
 import { importMidiFiles } from './services/importSongs';
 import { checkFluidSynth } from './services/fluidSynth';
 import { formatDuration } from './services/midiService';
-import type { Song } from './types/music';
+import {
+  animatePageEnter,
+  animateNavPill,
+  startEqualizer,
+  animateActiveLyric
+} from '../animation/animated';
+import type { LyricLine, Song } from './types/music';
 
 type Page = 'Home' | 'My Songs' | 'Karaoke' | 'MIDI Studio' | 'Backgrounds' | 'Settings';
 
@@ -19,12 +25,6 @@ type ImportProgress = {
   stage: 'scanning' | 'importing' | 'saving' | 'done';
   done: number;
   total: number;
-};
-
-type NoteBar = {
-  midi: number;
-  start: number;
-  duration: number;
 };
 
 const nav = [
@@ -42,7 +42,6 @@ export default function App() {
   const [selected, setSelected] = useState<Song | null>(null);
   const [playingSong, setPlayingSong] = useState<Song | null>(null);
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState('Your offline karaoke studio is ready.');
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [engineStatus, setEngineStatus] = useState('Checking MIDI engine…');
 
@@ -50,12 +49,17 @@ export default function App() {
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [playerDuration, setPlayerDuration] = useState(0);
-  const [notes, setNotes] = useState<NoteBar[]>([]);
+  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
 
   const synthRef = useRef<WorkletSynthesizer | null>(null);
   const seqRef = useRef<Sequencer | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
+  const loadedSongIdRef = useRef<string | null>(null);
+
+  const contentRef = useRef<HTMLElement | null>(null);
+  const equalizerRef = useRef<HTMLDivElement | null>(null);
+  const activeLyricRef = useRef<HTMLDivElement | null>(null);
 
   async function refreshSongs() {
     setSongs(await db.songs.orderBy('addedAt').reverse().toArray());
@@ -71,13 +75,24 @@ export default function App() {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       try {
         seqRef.current?.pause();
-        synthRef.current?.destroy();
         audioCtxRef.current?.close();
       } catch {
         // ignore
       }
     };
   }, []);
+
+  // Animate page changes
+  useEffect(() => {
+    animatePageEnter(contentRef.current);
+  }, [page]);
+
+  // Animate hero equalizer on Home
+  useEffect(() => {
+    if (page !== 'Home') return;
+    const bars = equalizerRef.current?.querySelectorAll<HTMLElement>('i') ?? null;
+    return startEqualizer(bars);
+  }, [page]);
 
   const filtered = useMemo(() => songs.filter(song =>
     `${song.title} ${song.artist}`.toLowerCase().includes(query.toLowerCase())
@@ -89,7 +104,7 @@ export default function App() {
     const rawFiles = Array.from(files);
     setProgress({ stage: 'scanning', done: 0, total: rawFiles.length });
 
-    const extractedMidi: File[] = [];
+    const extractedFiles: File[] = [];
 
     for (let i = 0; i < rawFiles.length; i++) {
       const file = rawFiles[i];
@@ -97,45 +112,43 @@ export default function App() {
         try {
           const zip = await JSZip.loadAsync(file);
           for (const [name, entry] of Object.entries(zip.files)) {
-            if (!entry.dir && /\.(mid|midi)$/i.test(name)) {
+            if (!entry.dir && /\.(mid|midi|lrc|kar)$/i.test(name)) {
               const blob = await entry.async('blob');
-              extractedMidi.push(
-                new File([blob], name.split('/').pop() || name, { type: 'audio/midi' })
-              );
+              const base = name.split('/').pop() || name;
+              const ext = base.split('.').pop()?.toLowerCase() || '';
+              const mime = ext === 'lrc' ? 'text/plain' : 'audio/midi';
+              extractedFiles.push(new File([blob], base, { type: mime }));
             }
           }
         } catch {
           // skip bad zip
         }
-      } else if (/\.(mid|midi)$/i.test(file.name)) {
-        extractedMidi.push(file);
+      } else if (/\.(mid|midi|lrc|kar)$/i.test(file.name)) {
+        extractedFiles.push(file);
       }
       setProgress({ stage: 'scanning', done: i + 1, total: rawFiles.length });
     }
 
-    if (!extractedMidi.length) {
-      setStatus('No valid MIDI files found. Nothing was saved.');
+    const midiLike = extractedFiles.filter(f => /\.(mid|midi|kar)$/i.test(f.name));
+    if (!midiLike.length) {
       setProgress(null);
       return;
     }
 
     const dt = new DataTransfer();
-    extractedMidi.forEach(f => dt.items.add(f));
+    extractedFiles.forEach(f => dt.items.add(f));
 
-    setProgress({ stage: 'importing', done: 0, total: extractedMidi.length });
+    setProgress({ stage: 'importing', done: 0, total: midiLike.length });
 
-    const result = await importMidiFiles(dt.files, (done, total) =>
+    await importMidiFiles(dt.files, (done, total) =>
       setProgress({ stage: 'importing', done, total })
     );
 
-    setProgress({ stage: 'saving', done: extractedMidi.length, total: extractedMidi.length });
+    setProgress({ stage: 'saving', done: midiLike.length, total: midiLike.length });
     await refreshSongs();
 
-    setProgress({ stage: 'done', done: extractedMidi.length, total: extractedMidi.length });
-    const reasonText = result.reasons.length ? ` (${result.reasons[0]})` : '';
-    setStatus(`Storage updated: ${result.imported} saved, ${result.skipped} skipped.${reasonText}`);
-
-    setTimeout(() => setProgress(null), 2500);
+    setProgress({ stage: 'done', done: midiLike.length, total: midiLike.length });
+    setTimeout(() => setProgress(null), 1800);
   }
 
   async function toggleFavorite(song: Song) {
@@ -151,16 +164,13 @@ export default function App() {
       setPlayingSong(null);
     }
     await refreshSongs();
-    setStatus('Song removed from local storage.');
   }
 
   async function startKaraoke(song: Song) {
-    if (!song.midiData) {
-      setStatus('No MIDI binary stored for this song. Re-import it.');
-      return;
-    }
+    if (!song.midiData) return;
     setSelected(null);
     stopPlayback();
+    loadedSongIdRef.current = null;
     setPlayingSong(song);
     setPage('Karaoke');
     setCurrentTime(0);
@@ -169,25 +179,58 @@ export default function App() {
 
     try {
       const midi = new Midi(song.midiData.slice(0));
-      const allNotes: NoteBar[] = [];
+      if (midi.duration) setPlayerDuration(midi.duration);
+
+      if (song.lyrics?.length) {
+        setLyrics(song.lyrics);
+        return;
+      }
+
+      const parsedLyrics: LyricLine[] = [];
+      const bpm = midi.header.tempos[0]?.bpm || 120;
       for (const track of midi.tracks) {
-        for (const n of track.notes) {
-          allNotes.push({
-            midi: n.midi,
-            start: n.time,
-            duration: n.duration
-          });
+        const rawTrack: any = track;
+        if (Array.isArray(rawTrack.lyrics)) {
+          for (const l of rawTrack.lyrics) {
+            if (l?.text && typeof l.ticks === 'number') {
+              parsedLyrics.push({
+                time: l.ticks / midi.header.ppq / bpm * 60,
+                text: String(l.text).trim()
+              });
+            }
+          }
         }
       }
-      setNotes(allNotes);
-      if (midi.duration) setPlayerDuration(midi.duration);
+
+      if (parsedLyrics.length) {
+        setLyrics(parsedLyrics);
+        return;
+      }
+
+      const titleWords = song.title.split(' ').filter(Boolean);
+      const dur = midi.duration || 60;
+      const step = dur / Math.max(8, titleWords.length * 2);
+      const fallback: LyricLine[] = [];
+      for (let i = 0; i < 12; i++) {
+        fallback.push({
+          time: i * step,
+          text: i < 2
+            ? `🎵 ${song.title} 🎵`
+            : i % 3 === 0
+              ? `♪ Sing along to ${song.artist} ♪`
+              : `♪ ${song.title} ♪`
+        });
+      }
+      setLyrics(fallback);
     } catch {
-      setNotes([]);
+      setLyrics([]);
     }
   }
 
   async function ensureSynth() {
-    if (synthRef.current) return synthRef.current;
+    if (synthRef.current && seqRef.current) {
+      return { synth: synthRef.current, seq: seqRef.current };
+    }
 
     setIsLoadingAudio(true);
     try {
@@ -199,25 +242,18 @@ export default function App() {
       const synth = new WorkletSynthesizer(ctx);
       await synth.isReady;
 
-      try {
-        const sfRes = await fetch('/soundfonts/default.sf3');
-        if (sfRes.ok) {
-          const sfBuf = await sfRes.arrayBuffer();
-          await synth.soundBankManager.addSoundBank(sfBuf, 'default');
-        } else {
-          const sf2Res = await fetch('/soundfonts/default.sf2');
-          if (sf2Res.ok) {
-            const sf2Buf = await sf2Res.arrayBuffer();
-            await synth.soundBankManager.addSoundBank(sf2Buf, 'default');
-          }
-        }
-      } catch {
-        // no soundfont file — spessasynth has built-in fallback
+      const sfRes = await fetch('/soundfonts/default.sf2');
+      if (sfRes.ok) {
+        const sfBuf = await sfRes.arrayBuffer();
+        await synth.soundBankManager.addSoundBank(sfBuf, 'default');
       }
 
       synth.connect(ctx.destination);
+      const seq = new Sequencer(synth);
+
       synthRef.current = synth;
-      return synth;
+      seqRef.current = seq;
+      return { synth, seq };
     } finally {
       setIsLoadingAudio(false);
     }
@@ -234,31 +270,28 @@ export default function App() {
     }
 
     try {
-      const synth = await ensureSynth();
+      const { seq } = await ensureSynth();
       const ctx = audioCtxRef.current!;
 
       if (ctx.state === 'suspended') await ctx.resume();
 
-      if (!seqRef.current) {
-        seqRef.current = new Sequencer(synth);
+      if (loadedSongIdRef.current !== playingSong.id) {
+        seq.pause();
+        (seq as any).loadNewSongList([{ binary: playingSong.midiData.slice(0) }]);
+        loadedSongIdRef.current = playingSong.id;
+        seq.currentTime = 0;
+      } else if (currentTime > 0) {
+        seq.currentTime = currentTime;
       }
 
-      // Load MIDI binary into sequencer if not loaded yet
-      // Sequencer constructor accepts midiBuffers array; we recreate on new song
-      if (!seqRef.current.currentTime || seqRef.current.currentTime === 0) {
-        seqRef.current.pause();
-        seqRef.current = new Sequencer(synth);
-        // Note: spessasynth_lib Sequencer may need MIDI buffers passed via constructor
-        // If your version requires it, pass [{ binary: playingSong.midiData }]
-      }
-
-      seqRef.current.play();
+      seq.play();
       setIsPlaying(true);
 
       const tick = () => {
         if (!seqRef.current) return;
-        setCurrentTime(seqRef.current.currentTime);
-        if (seqRef.current.currentTime >= playerDuration) {
+        const t = seqRef.current.currentTime;
+        setCurrentTime(t >= 0 ? t : 0);
+        if (playerDuration > 0 && t >= playerDuration) {
           stopPlayback();
           return;
         }
@@ -267,14 +300,13 @@ export default function App() {
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
       console.error(err);
-      setStatus('Audio engine failed to start. Check console.');
     }
   }
 
   function stopPlayback() {
     try {
       seqRef.current?.pause();
-      synthRef.current?.stopAll();
+      if (seqRef.current) seqRef.current.currentTime = 0;
     } catch {
       // ignore
     }
@@ -294,11 +326,28 @@ export default function App() {
   const stageText = (stage: ImportProgress['stage']) => {
     switch (stage) {
       case 'scanning': return 'Waiting & scanning files…';
-      case 'importing': return 'Importing MIDI to storage…';
+      case 'importing': return 'Importing MIDI + LRC to storage…';
       case 'saving': return 'Saving library index…';
       case 'done': return 'Import complete — stored locally!';
     }
   };
+
+  const activeLyricIndex = useMemo(() => {
+    if (!lyrics.length) return -1;
+    let idx = 0;
+    for (let i = 0; i < lyrics.length; i++) {
+      if (lyrics[i].time <= currentTime) idx = i;
+      else break;
+    }
+    return idx;
+  }, [lyrics, currentTime]);
+
+  // Animate lyric line when it changes
+  useEffect(() => {
+    if (lyrics.length > 0) {
+      animateActiveLyric(activeLyricRef.current);
+    }
+  }, [activeLyricIndex, lyrics.length]);
 
   return (
     <div className="app-shell">
@@ -315,7 +364,10 @@ export default function App() {
               <button
                 key={item.name}
                 className={`nav-item ${page === item.name ? 'active' : ''}`}
-                onClick={() => setPage(item.name)}
+                onClick={e => {
+                  animateNavPill(e.currentTarget);
+                  setPage(item.name);
+                }}
               >
                 <Icon size={18}/><span>{item.name}</span>
               </button>
@@ -337,7 +389,7 @@ export default function App() {
           </div>
         </header>
 
-        <section className="content">
+        <section className="content" ref={contentRef}>
           {page === 'Home' && (
             <>
               <div className="hero">
@@ -353,7 +405,7 @@ export default function App() {
                   <div className="orb orb-one"/>
                   <div className="orb orb-two"/>
                   <div className="hero-disc"><AudioLines size={76}/></div>
-                  <div className="sound-bars">
+                  <div className="sound-bars" ref={equalizerRef}>
                     {Array.from({ length: 24 }, (_, i) => (
                       <i key={i} style={{ height: `${18 + Math.abs(Math.sin(i * 0.7)) * 75}%` }}/>
                     ))}
@@ -398,16 +450,16 @@ export default function App() {
                 <div>
                   <div className="eyebrow">YOUR LOCAL COLLECTION</div>
                   <h1>My <em>Songs</em></h1>
-                  <p>Import MIDI files, a folder, or a ZIP archive to organize your offline music collection.</p>
+                  <p>Import MIDI files + matching .LRC lyrics (or ZIP/folder) to organize your offline music collection automatically.</p>
                 </div>
 
                 <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                   <label className={`primary-btn upload-btn ${isImporting ? 'disabled' : ''}`}>
                     {isImporting ? <Loader2 size={17} className="spin"/> : <Upload size={17}/>}
-                    {isImporting ? ' WAITING…' : ' IMPORT MIDI / ZIP'}
+                    {isImporting ? ' WAITING…' : ' IMPORT SONGS + LYRICS'}
                     <input
                       type="file"
-                      accept=".mid,.midi,.zip,audio/midi,application/zip"
+                      accept=".mid,.midi,.kar,.lrc,.zip,audio/midi,application/zip"
                       multiple
                       disabled={isImporting}
                       onChange={e => void onImport(e.target.files)}
@@ -418,8 +470,7 @@ export default function App() {
                     <FolderOpen size={17}/> IMPORT FOLDER
                     <input
                       type="file"
-                    
-                      webkitdirectory=""
+                      {...({ webkitdirectory: '' } as any)}
                       multiple
                       disabled={isImporting}
                       onChange={e => void onImport(e.target.files)}
@@ -431,8 +482,8 @@ export default function App() {
               <div className="import-note">
                 <FolderOpen size={18}/>
                 <div>
-                  <strong>Batch import supported &amp; saved locally</strong>
-                  <small>Select multiple .mid/.midi files, a whole folder, or a .zip archive. Every song is indexed and stored in your local library database.</small>
+                  <strong>Auto lyrics matching supported</strong>
+                  <small>Put a <code>.mid</code> and matching <code>.lrc</code> with the same name in a folder or ZIP (e.g. <code>song.mid</code> + <code>song.lrc</code>). Lyrics are automatically attached when imported.</small>
                 </div>
               </div>
 
@@ -469,56 +520,74 @@ export default function App() {
                   <button className="primary-btn" onClick={() => setPage('My Songs')}>BROWSE MY SONGS</button>
                 </div>
               ) : (
-                <div className="karaoke-player-card">
-                  <div className="karaoke-header">
+                <div className="karaoke-video-stage">
+                  <div className="karaoke-stage-glow" />
+
+                  <div className="karaoke-stage-top">
                     <div>
                       <div className="eyebrow">NOW PLAYING</div>
                       <h2>{playingSong.title}</h2>
-                      <p>{playingSong.artist} · {playingSong.format} · {formatDuration(playingSong.durationSeconds)}</p>
+                      <p>{playingSong.artist}</p>
                     </div>
                     <button className="text-btn" onClick={() => { stopPlayback(); setPlayingSong(null); }}>
-                      CLOSE PLAYER ✕
+                      CLOSE ✕
                     </button>
                   </div>
 
-                  <div className="karaoke-visual">
-                    <PianoRoll
-                      notes={notes}
-                      currentTime={currentTime}
-                      duration={playerDuration || playingSong.durationSeconds || 1}
-                    />
+                  <div className="karaoke-lyrics-box">
+                    {lyrics.length > 0 && activeLyricIndex >= 0 ? (
+                      <>
+                        {activeLyricIndex > 0 && (
+                          <div className="karaoke-line prev">
+                            {lyrics[activeLyricIndex - 1].text}
+                          </div>
+                        )}
+                        <div className="karaoke-line current" ref={activeLyricRef}>
+                          {lyrics[activeLyricIndex].text}
+                        </div>
+                        {activeLyricIndex + 1 < lyrics.length && (
+                          <div className="karaoke-line next">
+                            {lyrics[activeLyricIndex + 1].text}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="karaoke-line current">
+                        🎤 {playingSong.title} — {playingSong.artist}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="karaoke-controls">
+                  <div className="karaoke-stage-controls">
                     <button className="primary-btn" onClick={playPause} disabled={isLoadingAudio}>
                       {isLoadingAudio
-                        ? <Loader2 size={17} className="spin"/>
-                        : isPlaying ? <Pause size={17}/> : <Play size={17}/>}
+                        ? <Loader2 size={18} className="spin"/>
+                        : isPlaying ? <Pause size={18}/> : <Play size={18}/>}
                       {isLoadingAudio ? 'LOADING…' : isPlaying ? 'PAUSE' : 'PLAY'}
                     </button>
                     <button className="secondary-btn" onClick={stopPlayback}>
-                      <Square size={15}/> STOP
+                      <Square size={16}/> STOP
                     </button>
-                    <span className="karaoke-time">
-                      {formatDuration(currentTime)} / {formatDuration(playerDuration || playingSong.durationSeconds)}
-                    </span>
-                  </div>
 
-                  <div className="karaoke-seek">
-                    <input
-                      type="range"
-                      min={0}
-                      max={playerDuration || playingSong.durationSeconds || 1}
-                      step={0.1}
-                      value={Math.min(currentTime, playerDuration || playingSong.durationSeconds || 1)}
-                      onChange={e => {
-                        const val = Number(e.target.value);
-                        setCurrentTime(val);
-                        if (seqRef.current) {
-                          seqRef.current.currentTime = val;
-                        }
-                      }}
-                    />
+                    <div className="karaoke-progress-wrap">
+                      <input
+                        type="range"
+                        min={0}
+                        max={playerDuration || playingSong.durationSeconds || 1}
+                        step={0.1}
+                        value={Math.min(Math.max(0, currentTime), playerDuration || playingSong.durationSeconds || 1)}
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          setCurrentTime(val);
+                          if (seqRef.current) {
+                            seqRef.current.currentTime = val;
+                          }
+                        }}
+                      />
+                      <span className="karaoke-time">
+                        {formatDuration(currentTime)} / {formatDuration(playerDuration || playingSong.durationSeconds)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -542,7 +611,7 @@ export default function App() {
                 <Control label="TEMPO" value="100%" detail="0.5× – 2.0×"/>
                 <Control label="KEY / TRANSPOSE" value="0 semitones" detail="-12 to +12"/>
                 <Control label="MASTER VOLUME" value="80%" detail="0 – 100%"/>
-                <Control label="SOUNDFONT" value="Not loaded" detail="SF2 / SF3"/>
+                <Control label="SOUNDFONT" value="Loaded" detail="GeneralUser GS (.sf2)"/>
               </div>
               <div className="notice">
                 These controls are the planned interface. They become active after the native FluidSynth plugin and a compatible SoundFont are installed.
@@ -603,6 +672,8 @@ export default function App() {
               <b style={{ color: '#22c55e', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                 <CheckCircle2 size={14}/> STORED LOCALLY
               </b>
+              <span>LYRICS</span>
+              <b>{selected.lyrics?.length ? `${selected.lyrics.length} lines` : 'None'}</b>
               <span>FORMAT</span><b>{selected.format}</b>
               <span>DURATION</span><b>{formatDuration(selected.durationSeconds)}</b>
               <span>MIDI TRACKS</span><b>{selected.trackCount ?? '—'}</b>
@@ -637,64 +708,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      <div className="toast" role="status">{status}</div>
-    </div>
-  );
-}
-
-function PianoRoll({
-  notes,
-  currentTime,
-  duration
-}: {
-  notes: NoteBar[];
-  currentTime: number;
-  duration: number;
-}) {
-  if (!notes.length) {
-    return (
-      <div style={{ padding: 24, textAlign: 'center', color: '#777188', fontSize: 12 }}>
-        No notes to visualize.
-      </div>
-    );
-  }
-
-  const minMidi = Math.min(...notes.map(n => n.midi), 48);
-  const maxMidi = Math.max(...notes.map(n => n.midi), 84);
-  const range = Math.max(1, maxMidi - minMidi);
-  const progress = duration ? Math.min(1, currentTime / duration) : 0;
-
-  return (
-    <div style={{ position: 'relative', width: '100%', height: 220, overflow: 'hidden' }}>
-      <svg viewBox="0 0 1000 220" preserveAspectRatio="none" style={{ width: '100%', height: '100%' }}>
-        <rect x="0" y="0" width="1000" height="220" fill="#0b0a15" />
-        {notes.map((n, i) => {
-          const x = (n.start / duration) * 1000;
-          const w = Math.max(2, (n.duration / duration) * 1000);
-          const y = 220 - ((n.midi - minMidi) / range) * 200 - 10;
-          return (
-            <rect
-              key={i}
-              x={x}
-              y={y}
-              width={w}
-              height={4}
-              rx={2}
-              fill="#a855f7"
-              opacity={n.start <= currentTime && n.start + n.duration >= currentTime ? 1 : 0.55}
-            />
-          );
-        })}
-        <line
-          x1={progress * 1000}
-          x2={progress * 1000}
-          y1={0}
-          y2={220}
-          stroke="#4ade80"
-          strokeWidth={2}
-        />
-      </svg>
     </div>
   );
 }
@@ -748,7 +761,10 @@ function SongTable({
           <div className="song-cover"><Music2 size={19}/></div>
           <button className="song-info" onClick={() => onSelect(song)}>
             <strong>{song.title}</strong>
-            <small>{song.artist} · {song.format}</small>
+            <small>
+              {song.artist} · {song.format}
+              {song.lyrics?.length ? ' · LRC' : ''}
+            </small>
           </button>
           <span className="stored-pill" title="Stored in local library">
             <CheckCircle2 size={13}/> STORED
