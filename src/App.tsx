@@ -28,6 +28,19 @@ type BackgroundItem = {
   name: string;
 };
 
+type TimedWord = {
+  text: string;
+  time: number;
+  endTime: number;
+};
+
+type TimedLine = {
+  time: number;
+  endTime: number;
+  text: string;
+  words: TimedWord[];
+};
+
 const nav = [
   { name: 'Home' as Page, icon: Home },
   { name: 'My Songs' as Page, icon: Music2 },
@@ -40,19 +53,214 @@ const nav = [
 const BG_STORAGE_KEY = 'hayahay_bgs_v1';
 const BG_SHUFFLE_KEY = 'hayahay_bg_shuffle';
 
-function parseLrc(text: string): LyricLine[] {
-  const lines: LyricLine[] = [];
-  const regex = /\[(\d{2}):(\d{2})(?:\.(\d{2,3}))?\](.*)/g;
-  let match;
-  while ((match = regex.exec(text)) !== null) {
-    const mins = parseInt(match[1], 10);
-    const secs = parseInt(match[2], 10);
-    const ms = match[3] ? parseInt(match[3].padEnd(3, '0'), 10) : 0;
-    const time = mins * 60 + secs + ms / 1000;
-    const lyric = match[4].trim();
-    if (lyric) lines.push({ time, text: lyric });
+function buildWordsFromSyllables(
+  syllables: { text: string; time: number }[],
+  lineStart: number,
+  lineEnd: number
+): TimedWord[] {
+  if (!syllables.length) return [];
+  const words: TimedWord[] = [];
+  for (let i = 0; i < syllables.length; i++) {
+    const cur = syllables[i];
+    const nextTime = syllables[i + 1]?.time;
+    const wStart = Math.max(lineStart, cur.time);
+    const wEnd =
+      nextTime !== undefined && nextTime > wStart
+        ? Math.min(lineEnd, nextTime)
+        : Math.max(wStart + 0.12, lineEnd);
+    const clean = cur.text.replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (clean) words.push({ text: clean, time: wStart, endTime: wEnd });
   }
-  return lines.sort((a, b) => a.time - b.time);
+  return words;
+}
+
+function buildTimedLinesFromRaw(
+  rawEvents: { time: number; text: string }[],
+  songDuration = 0
+): TimedLine[] {
+  const sorted = [...rawEvents]
+    .map(ev => ({ time: Math.max(0, ev.time), text: ev.text }))
+    .filter(ev => ev.text && ev.text.trim().length > 0)
+    .sort((a, b) => a.time - b.time);
+
+  if (!sorted.length) return [];
+
+  const avgLen =
+    sorted.reduce((sum, e) => sum + e.text.trim().length, 0) / sorted.length;
+  const isSyllableStream = sorted.length > 35 || avgLen <= 4.5;
+  const slashEvents = sorted.reduce(
+    (n, e) => n + (e.text.match(/\//g)?.length || 0),
+    0
+  );
+
+  if (sorted.length === 1 && sorted[0].text.length > 50) {
+    const parts = sorted[0].text
+      .split(/[\/\\]+|\s{2,}/)
+      .map(p => p.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    if (!parts.length) return [];
+
+    const start = Math.min(sorted[0].time || 0, 0.5);
+    const dur = songDuration > start + 5 ? songDuration - start - 1 : parts.length * 2.5;
+    const totalChars = parts.reduce((s, p) => s + p.length + 2, 0);
+
+    let cursor = start;
+    return parts.map((text, i) => {
+      const weight = (text.length + 2) / totalChars;
+      const d =
+        i === parts.length - 1
+          ? Math.max(1.2, start + dur - cursor)
+          : Math.max(1.0, dur * weight);
+      const lineStart = cursor;
+      const lineEnd = lineStart + d;
+      cursor = lineEnd;
+
+      const rawWords = text.split(/\s+/).filter(Boolean);
+      const words: TimedWord[] = [];
+      const wChars = rawWords.reduce((s, w) => s + w.length + 1, 0);
+      let wCursor = lineStart;
+      rawWords.forEach((w, idx) => {
+        const wDur =
+          idx === rawWords.length - 1
+            ? lineEnd - wCursor
+            : Math.max(0.1, (lineEnd - lineStart) * ((w.length + 1) / wChars));
+        words.push({ text: w, time: wCursor, endTime: wCursor + wDur });
+        wCursor += wDur;
+      });
+      return { time: lineStart, endTime: lineEnd, text, words };
+    });
+  }
+
+  if (!isSyllableStream && slashEvents > 0) {
+    const firstTime = sorted[0].time;
+    const lastTime = sorted[sorted.length - 1].time;
+    const span = lastTime - firstTime;
+    const needsRescale = songDuration > 45 && span > 0 && span < songDuration * 0.75;
+
+    const targetStart = Math.max(0.3, firstTime);
+    const targetEnd = songDuration > targetStart + 10 ? songDuration - 0.5 : lastTime;
+    const targetSpan = Math.max(1, targetEnd - targetStart);
+
+    return sorted.map((ev, i) => {
+      const nextTime = sorted[i + 1]?.time;
+      const rawEnd =
+        nextTime !== undefined && nextTime > ev.time
+          ? nextTime
+          : Math.max(ev.time + 2.5, songDuration || ev.time + 2.5);
+
+      const cleanText = ev.text.replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+      let lineStart = ev.time;
+      let lineEnd = rawEnd;
+
+      if (needsRescale && span > 0) {
+        lineStart = targetStart + ((ev.time - firstTime) / span) * targetSpan;
+        lineEnd = targetStart + ((rawEnd - firstTime) / span) * targetSpan;
+      }
+
+      if (lineEnd - lineStart < 1.1) lineEnd = lineStart + 1.1;
+
+      const rawWords = cleanText.split(/\s+/).filter(Boolean);
+      const words: TimedWord[] = [];
+      const wChars = rawWords.reduce((s, w) => s + w.length + 1, 0);
+      let wCursor = lineStart;
+      rawWords.forEach((w, idx) => {
+        const wDur =
+          idx === rawWords.length - 1
+            ? lineEnd - wCursor
+            : Math.max(0.1, (lineEnd - lineStart) * ((w.length + 1) / wChars));
+        words.push({ text: w, time: wCursor, endTime: wCursor + wDur });
+        wCursor += wDur;
+      });
+
+      return { time: lineStart, endTime: lineEnd, text: cleanText, words };
+    });
+  }
+
+  if (isSyllableStream) {
+    const groups: { syllables: { text: string; time: number }[] }[] = [];
+    let current: { text: string; time: number }[] = [];
+
+    const pushGroup = () => {
+      if (current.length) {
+        groups.push({ syllables: current });
+        current = [];
+      }
+    };
+
+    for (let i = 0; i < sorted.length; i++) {
+      const ev = sorted[i];
+      const nextTime = sorted[i + 1]?.time;
+      const rawText = ev.text;
+      const hasBreak =
+        /[\r\n\\]/.test(rawText) || /\/\s*$/.test(rawText) || /\\\s*$/.test(rawText);
+
+      const cleaned = rawText
+        .replace(/[\r\n\\]+/g, ' ')
+        .replace(/\/+\s*$/, '')
+        .replace(/\/+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (cleaned) current.push({ text: cleaned, time: ev.time });
+
+      const gap = nextTime !== undefined ? nextTime - ev.time : 99;
+      const longGap = gap > 0.9;
+
+      if (hasBreak || longGap || current.length >= 12) {
+        pushGroup();
+      }
+    }
+    pushGroup();
+
+    const lines: TimedLine[] = [];
+    for (let g = 0; g < groups.length; g++) {
+      const syls = groups[g].syllables;
+      if (!syls.length) continue;
+      const lineStart = syls[0].time;
+      const nextGroupStart = groups[g + 1]?.syllables[0]?.time;
+      const lastSyl = syls[syls.length - 1];
+      const lineEnd =
+        nextGroupStart !== undefined && nextGroupStart > lastSyl.time
+          ? nextGroupStart
+          : Math.max(
+              lastSyl.time + 1.2,
+              songDuration && songDuration > lastSyl.time ? songDuration : lastSyl.time + 2.5
+            );
+
+      const joined = syls.map(s => s.text).join(' ').replace(/\s+/g, ' ').trim();
+      if (!joined) continue;
+      const words = buildWordsFromSyllables(syls, lineStart, lineEnd);
+      lines.push({ time: lineStart, endTime: lineEnd, text: joined, words });
+    }
+    return lines;
+  }
+
+  return sorted
+    .map((ev, i) => {
+      const text = ev.text.replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!text) return null;
+      const nextTime = sorted[i + 1]?.time;
+      const endTime =
+        nextTime !== undefined && nextTime > ev.time
+          ? nextTime
+          : Math.max(ev.time + 2.5, songDuration || ev.time + 2.5);
+
+      const rawWords = text.split(/\s+/).filter(Boolean);
+      const words: TimedWord[] = [];
+      const wChars = rawWords.reduce((s, w) => s + w.length + 1, 0);
+      let wCursor = ev.time;
+      rawWords.forEach((w, idx) => {
+        const wDur =
+          idx === rawWords.length - 1
+            ? Math.max(0.12, endTime - wCursor)
+            : Math.max(0.1, (endTime - ev.time) * ((w.length + 1) / wChars));
+        words.push({ text: w, time: wCursor, endTime: wCursor + wDur });
+        wCursor += wDur;
+      });
+
+      return { time: ev.time, endTime, text, words };
+    })
+    .filter((x): x is TimedLine => x !== null);
 }
 
 export default function App() {
@@ -61,6 +269,7 @@ export default function App() {
   const [selected, setSelected] = useState<Song | null>(null);
   const [playingSong, setPlayingSong] = useState<Song | null>(null);
   const [query, setQuery] = useState('');
+  const [karaokeQuery, setKaraokeQuery] = useState('');
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [engineStatus, setEngineStatus] = useState('Checking MIDI engine…');
 
@@ -68,7 +277,12 @@ export default function App() {
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [playerDuration, setPlayerDuration] = useState(0);
-  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+
+  const [timedLines, setTimedLines] = useState<TimedLine[]>([]);
+  const [syncOffset, setSyncOffset] = useState(0);
+
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
 
   const [backgrounds, setBackgrounds] = useState<BackgroundItem[]>([]);
   const [shuffleBg, setShuffleBg] = useState<boolean>(true);
@@ -79,9 +293,80 @@ export default function App() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const loadedSongIdRef = useRef<string | null>(null);
+  const importLockRef = useRef(false);
+  const beepCtxRef = useRef<AudioContext | null>(null);
 
   async function refreshSongs() {
-    setSongs(await db.songs.orderBy('addedAt').reverse().toArray());
+    try {
+      const all = await db.songs.orderBy('addedAt').reverse().toArray();
+      setSongs(all);
+    } catch (err) {
+      console.warn('Dexie read failed — resetting database:', err);
+      try {
+        await db.delete();
+        await db.open();
+        setSongs([]);
+      } catch (resetErr) {
+        console.error('Failed to reset Dexie database:', resetErr);
+        setSongs([]);
+      }
+    }
+  }
+
+  function clearCountdownIntervalOnly() {
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+  }
+
+  function clearCountdown() {
+    clearCountdownIntervalOnly();
+    setCountdown(null);
+  }
+
+  function getBeepContext(): AudioContext | null {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!beepCtxRef.current) {
+        beepCtxRef.current = new AudioCtx();
+      }
+      if (beepCtxRef.current.state === 'suspended') {
+        void beepCtxRef.current.resume();
+      }
+      return beepCtxRef.current;
+    } catch {
+      return null;
+    }
+  }
+
+  function playCountdownBeep(count: number) {
+    const ctx = getBeepContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const makeTone = (freq: number, offset: number, duration: number, peak: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + offset);
+
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(peak, now + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + duration + 0.02);
+    };
+
+    if (count > 0) {
+      makeTone(660, 0, 0.16, 0.28);
+    } else {
+      makeTone(990, 0, 0.14, 0.32);
+      makeTone(1320, 0.16, 0.22, 0.34);
+    }
   }
 
   useEffect(() => {
@@ -104,9 +389,11 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
       try {
         seqRef.current?.pause();
         audioCtxRef.current?.close();
+        beepCtxRef.current?.close();
       } catch {
         // ignore
       }
@@ -128,66 +415,97 @@ export default function App() {
     `${song.title} ${song.artist}`.toLowerCase().includes(query.toLowerCase())
   ), [songs, query]);
 
-  async function onImport(files: FileList | null) {
-    if (!files?.length || progress) return;
+  const karaokeFiltered = useMemo(() => songs.filter(song =>
+    `${song.title} ${song.artist}`.toLowerCase().includes(karaokeQuery.toLowerCase())
+  ), [songs, karaokeQuery]);
 
-    const rawFiles = Array.from(files);
-    setProgress({ stage: 'scanning', done: 0, total: rawFiles.length });
+  async function onImportFiles(rawFiles: File[]) {
+    if (!rawFiles.length || importLockRef.current) return;
+    importLockRef.current = true;
 
-    const extractedFiles: File[] = [];
+    try {
+      setProgress({ stage: 'scanning', done: 0, total: rawFiles.length });
+      await new Promise(r => setTimeout(r, 0));
 
-    for (let i = 0; i < rawFiles.length; i++) {
-      const file = rawFiles[i];
-      if (/\.zip$/i.test(file.name)) {
-        try {
-          const zip = await JSZip.loadAsync(file);
-          for (const [name, entry] of Object.entries(zip.files)) {
-            if (!entry.dir && /\.(mid|midi|lrc|kar)$/i.test(name)) {
-              const blob = await entry.async('blob');
-              const base = name.split('/').pop() || name;
-              const ext = base.split('.').pop()?.toLowerCase() || '';
-              const mime = ext === 'lrc' ? 'text/plain' : 'audio/midi';
-              extractedFiles.push(new File([blob], base, { type: mime }));
+      const extractedFiles: File[] = [];
+
+      for (let i = 0; i < rawFiles.length; i++) {
+        const file = rawFiles[i];
+        if (/\.zip$/i.test(file.name)) {
+          try {
+            const zip = await JSZip.loadAsync(file);
+            for (const [name, entry] of Object.entries(zip.files)) {
+              if (!entry.dir && /\.(mid|midi|kar|lrc|srt)$/i.test(name)) {
+                const blob = await entry.async('blob');
+                const base = name.split('/').pop() || name;
+                const ext = base.split('.').pop()?.toLowerCase() || '';
+                const mime = ext === 'lrc' || ext === 'srt' ? 'text/plain' : 'audio/midi';
+                extractedFiles.push(new File([blob], base, { type: mime }));
+              }
             }
+          } catch {
+            // skip bad zip
           }
-        } catch {
-          // skip bad zip
+        } else if (/\.(mid|midi|kar|lrc|srt)$/i.test(file.name)) {
+          extractedFiles.push(file);
         }
-      } else if (/\.(mid|midi|lrc|kar)$/i.test(file.name)) {
-        extractedFiles.push(file);
+
+        if (i % 50 === 0 || i === rawFiles.length - 1) {
+          setProgress({ stage: 'scanning', done: i + 1, total: rawFiles.length });
+          await new Promise(r => setTimeout(r, 0));
+        }
       }
-      setProgress({ stage: 'scanning', done: i + 1, total: rawFiles.length });
-    }
 
-    const midiLike = extractedFiles.filter(f => /\.(mid|midi|kar)$/i.test(f.name));
-    if (!midiLike.length) {
+      const midiLike = extractedFiles.filter(f => /\.(mid|midi|kar)$/i.test(f.name));
+      const lrcLike = extractedFiles.filter(f => /\.(lrc|srt)$/i.test(f.name));
+
+      if (!midiLike.length && !lrcLike.length) {
+        setProgress(null);
+        return;
+      }
+
+      setProgress({ stage: 'importing', done: 0, total: Math.max(1, midiLike.length) });
+      await new Promise(r => setTimeout(r, 0));
+
+      const dt = new DataTransfer();
+      for (const f of extractedFiles) dt.items.add(f);
+
+      await importMidiFiles(dt.files, (done, total) =>
+        setProgress({ stage: 'importing', done, total })
+      );
+
+      setProgress({ stage: 'saving', done: midiLike.length, total: Math.max(1, midiLike.length) });
+      await new Promise(r => setTimeout(r, 0));
+
+      await refreshSongs();
+
+      setProgress({ stage: 'done', done: midiLike.length, total: Math.max(1, midiLike.length) });
+      setTimeout(() => setProgress(null), 1800);
+    } catch (err) {
+      console.error('Import pipeline failed:', err);
       setProgress(null);
-      return;
+    } finally {
+      importLockRef.current = false;
     }
-
-    const dt = new DataTransfer();
-    extractedFiles.forEach(f => dt.items.add(f));
-
-    setProgress({ stage: 'importing', done: 0, total: midiLike.length });
-
-    await importMidiFiles(dt.files, (done, total) =>
-      setProgress({ stage: 'importing', done, total })
-    );
-
-    setProgress({ stage: 'saving', done: midiLike.length, total: midiLike.length });
-    await refreshSongs();
-
-    setProgress({ stage: 'done', done: midiLike.length, total: midiLike.length });
-    setTimeout(() => setProgress(null), 1800);
   }
 
   async function toggleFavorite(song: Song) {
-    await db.songs.update(song.id, { favorite: !song.favorite });
+    if (!song?.id) return;
+    try {
+      await db.songs.update(song.id, { favorite: !song.favorite });
+    } catch (err) {
+      console.error('Failed updating favorite:', err);
+    }
     await refreshSongs();
   }
 
   async function removeSong(song: Song) {
-    await db.songs.delete(song.id);
+    if (!song?.id) return;
+    try {
+      await db.songs.delete(song.id);
+    } catch (err) {
+      console.error('Failed deleting song:', err);
+    }
     if (selected?.id === song.id) setSelected(null);
     if (playingSong?.id === song.id) {
       stopPlayback();
@@ -200,51 +518,110 @@ export default function App() {
     if (!song.midiData) return;
     setSelected(null);
     stopPlayback();
+    clearCountdown();
     loadedSongIdRef.current = null;
     setPlayingSong(song);
     setPage('Karaoke');
     setCurrentTime(0);
     setPlayerDuration(song.durationSeconds || 0);
     setIsPlaying(false);
+    setSyncOffset(0);
     setActiveBgIndex(Math.floor(Math.random() * Math.max(1, backgrounds.length)));
 
     try {
       const midi = new Midi(song.midiData.slice(0));
       if (midi.duration) setPlayerDuration(midi.duration);
 
-      let loadedLyrics: LyricLine[] = [];
+      let rawEvents: { time: number; text: string }[] = [];
 
       if (song.lyrics?.length) {
-        loadedLyrics = song.lyrics;
+        rawEvents = song.lyrics.map(l => ({ time: l.time, text: l.text }));
       }
 
-      if (!loadedLyrics.length) {
-        const parsedLyrics: LyricLine[] = [];
-        const bpm = midi.header.tempos[0]?.bpm || 120;
-        for (const track of midi.tracks) {
-          const rawTrack: any = track;
-          if (Array.isArray(rawTrack.lyrics)) {
-            for (const l of rawTrack.lyrics) {
-              if (l?.text && typeof l.ticks === 'number') {
-                parsedLyrics.push({
-                  time: l.ticks / midi.header.ppq / bpm * 60,
-                  text: String(l.text).trim()
-                });
+      if (!rawEvents.length) {
+        const anyMidi = midi as any;
+        const headerAny = midi.header as any;
+
+        const ticksToSec = (ticks: number) => {
+          if (typeof headerAny.ticksToSeconds === 'function') {
+            try {
+              return headerAny.ticksToSeconds(ticks);
+            } catch {
+              // fallback
+            }
+          }
+          const bpm = midi.header.tempos[0]?.bpm || 120;
+          const ppq = midi.header.ppq || 480;
+          return (ticks / ppq / bpm) * 60;
+        };
+
+        if (Array.isArray(anyMidi.lyrics)) {
+          for (const l of anyMidi.lyrics) {
+            if (!l?.text) continue;
+            const time =
+              typeof l.time === 'number'
+                ? l.time
+                : typeof l.ticks === 'number'
+                ? ticksToSec(l.ticks)
+                : 0;
+            rawEvents.push({ time, text: String(l.text) });
+          }
+        }
+
+        if (!rawEvents.length) {
+          for (const track of midi.tracks) {
+            const rawTrack: any = track;
+            const lists = [rawTrack.meta, rawTrack.events, rawTrack.lyrics].filter(Array.isArray);
+            for (const list of lists) {
+              for (const l of list) {
+                if (!l?.text) continue;
+                const time =
+                  typeof l.time === 'number'
+                    ? l.time
+                    : typeof l.ticks === 'number'
+                    ? ticksToSec(l.ticks)
+                    : 0;
+                rawEvents.push({ time, text: String(l.text) });
               }
             }
           }
         }
-        if (parsedLyrics.length) loadedLyrics = parsedLyrics;
       }
 
-      setLyrics(loadedLyrics);
+      const built = buildTimedLinesFromRaw(rawEvents, midi.duration);
+      setTimedLines(built);
 
       if (autoPlay) {
-        await playSongDirect(song);
+        runCountdownAndPlay(song);
       }
     } catch {
-      setLyrics([]);
+      setTimedLines([]);
     }
+  }
+
+  function runCountdownAndPlay(song: Song) {
+    clearCountdown();
+    getBeepContext();
+
+    let count = 5;
+    setCountdown(count);
+    playCountdownBeep(count);
+
+    countdownTimerRef.current = window.setInterval(() => {
+      count -= 1;
+      if (count > 0) {
+        setCountdown(count);
+        playCountdownBeep(count);
+      } else {
+        setCountdown(0);
+        playCountdownBeep(0);
+        clearCountdownIntervalOnly();
+        window.setTimeout(() => {
+          setCountdown(null);
+          void playSongDirect(song);
+        }, 650);
+      }
+    }, 1000);
   }
 
   async function ensureSynth() {
@@ -263,10 +640,14 @@ export default function App() {
       await synth.isReady;
 
       const sfRes = await fetch('/soundfonts/default.sf2');
-      if (sfRes.ok) {
-        const sfBuf = await sfRes.arrayBuffer();
-        await synth.soundBankManager.addSoundBank(sfBuf, 'default');
+      if (!sfRes.ok) {
+        throw new Error(`SoundFont fetch failed: ${sfRes.status}`);
       }
+      const sfBuf = await sfRes.arrayBuffer();
+      if (sfBuf.byteLength < 10000) {
+        throw new Error(`SoundFont invalid/corrupt (size=${sfBuf.byteLength})`);
+      }
+      await synth.soundBankManager.addSoundBank(sfBuf, 'default');
 
       synth.connect(ctx.destination);
       const seq = new Sequencer(synth);
@@ -311,11 +692,17 @@ export default function App() {
 
   async function playPause() {
     if (!playingSong?.midiData) return;
+    if (countdown !== null) return;
 
     if (isPlaying) {
       seqRef.current?.pause();
       setIsPlaying(false);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      return;
+    }
+
+    if (loadedSongIdRef.current === null && currentTime === 0) {
+      runCountdownAndPlay(playingSong);
       return;
     }
 
@@ -353,6 +740,7 @@ export default function App() {
   }
 
   function stopPlayback() {
+    clearCountdown();
     try {
       seqRef.current?.pause();
       if (seqRef.current) seqRef.current.currentTime = 0;
@@ -381,15 +769,17 @@ export default function App() {
     }
   };
 
+  const syncTime = currentTime + syncOffset;
+
   const activeLyricIndex = useMemo(() => {
-    if (!lyrics.length) return -1;
-    let idx = 0;
-    for (let i = 0; i < lyrics.length; i++) {
-      if (lyrics[i].time <= currentTime) idx = i;
+    if (!timedLines.length) return -1;
+    let idx = -1;
+    for (let i = 0; i < timedLines.length; i++) {
+      if (timedLines[i].time <= syncTime) idx = i;
       else break;
     }
     return idx;
-  }, [lyrics, currentTime]);
+  }, [timedLines, syncTime]);
 
   function onUploadBackgrounds(files: FileList | null) {
     if (!files?.length) return;
@@ -455,6 +845,13 @@ export default function App() {
   }
 
   const currentBg = backgrounds[activeBgIndex] || null;
+
+  const songPercent = Math.min(
+    100,
+    ((currentTime || 0) / (playerDuration || playingSong?.durationSeconds || 1)) * 100
+  );
+
+  const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
 
   return (
     <div className="app-shell">
@@ -564,10 +961,14 @@ export default function App() {
                     {isImporting ? ' WAITING…' : ' IMPORT SONGS + LYRICS'}
                     <input
                       type="file"
-                      accept=".mid,.midi,.kar,.lrc,.zip,audio/midi,application/zip"
+                      accept=".mid,.midi,.kar,.lrc,.srt,.zip,audio/midi,application/zip"
                       multiple
                       disabled={isImporting}
-                      onChange={e => void onImport(e.target.files)}
+                      onChange={e => {
+                        const files = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        void onImportFiles(files);
+                      }}
                     />
                   </label>
 
@@ -578,7 +979,11 @@ export default function App() {
                       {...({ webkitdirectory: '' } as any)}
                       multiple
                       disabled={isImporting}
-                      onChange={e => void onImport(e.target.files)}
+                      onChange={e => {
+                        const files = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        void onImportFiles(files);
+                      }}
                     />
                   </label>
                 </div>
@@ -617,12 +1022,68 @@ export default function App() {
           {page === 'Karaoke' && (
             <div className="karaoke-stage">
               {!playingSong ? (
-                <div className="empty-state large">
-                  <div className="empty-icon"><Tv2 size={38}/></div>
-                  <div className="eyebrow">YOUR STAGE IS WAITING</div>
-                  <h1>Karaoke <em>Player</em></h1>
-                  <p>Choose a song from My Songs to automatically start the karaoke stage.</p>
-                  <button className="primary-btn" onClick={() => setPage('My Songs')}>BROWSE MY SONGS</button>
+                <div className="karaoke-picker">
+                  <div className="karaoke-picker-head">
+                    <div className="empty-icon"><Tv2 size={38}/></div>
+                    <div className="eyebrow">YOUR STAGE IS WAITING</div>
+                    <h1>Karaoke <em>Player</em></h1>
+                    <p>Search for a song or artist below to start singing right away.</p>
+                  </div>
+
+                  <div className="search-row">
+                    <div className="search-box" style={{ width: '100%', maxWidth: '560px' }}>
+                      <Search size={18}/>
+                      <input
+                        placeholder="Search song title or artist..."
+                        value={karaokeQuery}
+                        onChange={e => setKaraokeQuery(e.target.value)}
+                      />
+                      {karaokeQuery && (
+                        <X size={16} onClick={() => setKaraokeQuery('')}/>
+                      )}
+                    </div>
+                    <span>{karaokeFiltered.length} SONGS</span>
+                  </div>
+
+                  {!songs.length ? (
+                    <div className="notice" style={{ maxWidth: '560px', margin: '18px auto' }}>
+                      No songs in your library yet.{' '}
+                      <button
+                        className="text-btn"
+                        onClick={() => setPage('My Songs')}
+                        style={{ marginLeft: '6px' }}
+                      >
+                        IMPORT SONGS →
+                      </button>
+                    </div>
+                  ) : !karaokeFiltered.length ? (
+                    <div className="empty-library" style={{ maxWidth: '560px', margin: '18px auto' }}>
+                      <div className="empty-icon"><ListMusic size={28}/></div>
+                      <strong>No songs matched "{karaokeQuery}"</strong>
+                      <p>Try a different title or artist name.</p>
+                    </div>
+                  ) : (
+                    <div className="karaoke-song-grid">
+                      {karaokeFiltered.map(song => (
+                        <div className="karaoke-song-card" key={song.id}>
+                          <div className="karaoke-song-cover"><Music2 size={20}/></div>
+                          <div className="karaoke-song-meta">
+                            <strong>{song.title}</strong>
+                            <small>
+                              {song.artist} · {formatDuration(song.durationSeconds)}
+                              {song.lyrics?.length ? ' · Lyrics' : ''}
+                            </small>
+                          </div>
+                          <button
+                            className="primary-btn"
+                            onClick={() => void startKaraoke(song, true)}
+                          >
+                            <Play size={15}/> SING
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="karaoke-video-stage">
@@ -653,41 +1114,119 @@ export default function App() {
                       <h2>{playingSong.title}</h2>
                       <p>{playingSong.artist}</p>
                     </div>
-                    <button className="text-btn" onClick={() => { stopPlayback(); setPlayingSong(null); }}>
-                      CLOSE ✕
-                    </button>
+                    <div className="karaoke-top-right">
+                      {timedLines.length > 0 && activeLyricIndex >= 0 && (
+                        <span className="karaoke-line-badge">
+                          LINE {activeLyricIndex + 1} / {timedLines.length}
+                        </span>
+                      )}
+                      <button
+                        className="text-btn"
+                        onClick={() => { stopPlayback(); setPlayingSong(null); }}
+                      >
+                        CLOSE ✕
+                      </button>
+                    </div>
                   </div>
 
+                  <div className="karaoke-song-progress">
+                    <div
+                      className="karaoke-song-progress-fill"
+                      style={{ width: `${songPercent}%` }}
+                    />
+                  </div>
+
+                  {countdown !== null && (
+                    <div className="karaoke-countdown-overlay">
+                      <div className="karaoke-countdown-number" key={countdown}>
+                        {countdown === 0 ? 'GO!' : countdown}
+                      </div>
+                      <div className="karaoke-countdown-label">
+                        {countdown === 0 ? 'STARTING…' : 'GET READY TO SING'}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="karaoke-lyrics-box">
-                    {lyrics.length > 0 && activeLyricIndex >= 0 ? (
+                    {countdown !== null ? (
+                      <div className="karaoke-wait-state">
+                        <div className="karaoke-wait-dots">
+                          <span/><span/><span/>
+                        </div>
+                        <div className="karaoke-wait-title">
+                          {countdown === 0 ? 'GO!' : `Starting in ${countdown}…`}
+                        </div>
+                        <div className="karaoke-wait-sub">Get ready to sing</div>
+                      </div>
+                    ) : activeLine ? (
                       <>
                         {activeLyricIndex > 0 && (
                           <div className="karaoke-line prev">
-                            {lyrics[activeLyricIndex - 1].text}
+                            {timedLines[activeLyricIndex - 1].text}
                           </div>
                         )}
-                        <div className="karaoke-line current">
-                          {lyrics[activeLyricIndex].text}
+
+                        <div className="karaoke-line current karaoke-words-wrap">
+                          {activeLine.words.map((word, wIdx) => {
+                            const isActive = syncTime >= word.time;
+                            const isCurrentWord =
+                              syncTime >= word.time && syncTime < word.endTime;
+                            return (
+                              <span
+                                key={`${activeLyricIndex}-${wIdx}`}
+                                className={`karaoke-word ${isActive ? 'word-sung' : 'word-pending'} ${
+                                  isCurrentWord ? 'word-active' : ''
+                                }`}
+                              >
+                                {word.text}{' '}
+                              </span>
+                            );
+                          })}
                         </div>
-                        {activeLyricIndex + 1 < lyrics.length && (
+
+                        {activeLyricIndex + 1 < timedLines.length && (
                           <div className="karaoke-line next">
-                            {lyrics[activeLyricIndex + 1].text}
+                            {timedLines[activeLyricIndex + 1].text}
                           </div>
                         )}
                       </>
+                    ) : timedLines.length === 0 && currentTime === 0 ? (
+                      <div className="karaoke-wait-state">
+                        <div className="karaoke-wait-dots">
+                          <span/><span/><span/>
+                        </div>
+                        <div className="karaoke-wait-title">Waiting for lyrics…</div>
+                        <div className="karaoke-wait-sub">
+                          This track is instrumental or has no synced lyrics yet
+                        </div>
+                      </div>
                     ) : (
-                      <div className="karaoke-line current no-lyrics">
-                        No lyrics available. Import a matching .lrc file with the song to show lyrics.
+                      <div className="karaoke-wait-state">
+                        <div className="karaoke-wait-dots">
+                          <span/><span/><span/>
+                        </div>
+                        <div className="karaoke-wait-title">Instrumental break</div>
+                        <div className="karaoke-wait-sub">Listen to the melody…</div>
                       </div>
                     )}
                   </div>
 
                   <div className="karaoke-stage-controls">
-                    <button className="primary-btn" onClick={playPause} disabled={isLoadingAudio}>
-                      {isLoadingAudio
+                    <button
+                      className="primary-btn"
+                      onClick={playPause}
+                      disabled={isLoadingAudio || countdown !== null}
+                    >
+                      {isLoadingAudio || countdown !== null
                         ? <Loader2 size={18} className="spin"/>
                         : isPlaying ? <Pause size={18}/> : <Play size={18}/>}
-                      {isLoadingAudio ? 'LOADING…' : isPlaying ? 'PAUSE' : 'PLAY'}
+                      {countdown !== null
+                        ? 'STARTING…'
+                        : isLoadingAudio
+                        ? 'LOADING…'
+                        : isPlaying
+                        ? 'PAUSE'
+                        : 'PLAY'}
                     </button>
                     <button className="secondary-btn" onClick={stopPlayback}>
                       <Square size={16}/> STOP
@@ -722,6 +1261,13 @@ export default function App() {
                         {formatDuration(currentTime)} / {formatDuration(playerDuration || playingSong.durationSeconds)}
                       </span>
                     </div>
+                  </div>
+
+                  <div className="karaoke-sync-bar">
+                    <span>SYNC {syncOffset > 0 ? `+${syncOffset.toFixed(1)}s` : `${syncOffset.toFixed(1)}s`}</span>
+                    <button className="secondary-btn" onClick={() => setSyncOffset(v => +(v - 0.5).toFixed(1))}>-0.5s</button>
+                    <button className="secondary-btn" onClick={() => setSyncOffset(0)}>RESET</button>
+                    <button className="secondary-btn" onClick={() => setSyncOffset(v => +(v + 0.5).toFixed(1))}>+0.5s</button>
                   </div>
                 </div>
               )}
@@ -939,7 +1485,7 @@ function SongTable({
   return (
     <div className="song-list">
       {songs.map((song, index) => (
-        <div className="song-row" key={song.id}>
+        <div className="song-row" key={song.id || index}>
           <span className="song-index">{String(index + 1).padStart(2, '0')}</span>
           <div className="song-cover"><Music2 size={19}/></div>
           <button className="song-info" onClick={() => onSelect(song)}>
