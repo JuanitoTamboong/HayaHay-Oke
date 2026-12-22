@@ -7,7 +7,6 @@ class HayahayDatabase extends Dexie {
   constructor() {
     super('HayahayOK');
     this.version(2).stores({
-      // No unique '&' on fileName or id; id is primary key.
       songs: 'id, title, artist, format, addedAt, favorite, fileName'
     });
   }

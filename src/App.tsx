@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AudioLines, CheckCircle2, Disc3, FolderOpen, Headphones, Home, ListMusic,
-  Loader2, Music2, Pause, Play, Plus, Search, Settings, SlidersHorizontal,
-  Square, Star, Tv2, Upload, WandSparkles, X
+  Loader2, Maximize2, Minimize2, Music2, Pause, Play, Plus, Search, Settings,
+  SlidersHorizontal, Square, Star, Tv2, Upload, Volume2, VolumeX, WandSparkles, X
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { Midi } from '@tonejs/midi';
@@ -48,6 +48,12 @@ type TimedLine = {
   words: TimedWord[];
 };
 
+type RawLyricEvent = {
+  time: number;
+  text: string;
+  rawText: string;
+};
+
 const nav = [
   { name: 'Home' as Page, icon: Home },
   { name: 'My Songs' as Page, icon: Music2 },
@@ -62,6 +68,8 @@ const BG_SHUFFLE_KEY = 'hayahay_bg_shuffle';
 const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
 const SF_CUSTOM_URL_KEY = 'hayahay_sf_custom_url_v1';
 const SF_CUSTOM_NAME_KEY = 'hayahay_sf_custom_name_v1';
+const QUEUE_STORAGE_KEY = 'hayahay_queue_v1';
+const VOLUME_STORAGE_KEY = 'hayahay_volume_v1';
 
 const SOUNDFONT_OPTIONS: SoundFontOption[] = [
   {
@@ -91,217 +99,183 @@ const SOUNDFONT_OPTIONS: SoundFontOption[] = [
 ];
 
 /* ============================================================
-   LYRICS BUILDER — ANTI-PUTOL / SMART WORD MERGING
+   GENERIC MIDI/KAR LYRICS PARSER
+   Uses spacing & slash markers from the MIDI file as the
+   primary source of truth — no hardcoded word lists.
    ============================================================ */
 
-const SHORT_PARTICLES = new Set([
-  'a', 'i', 'o', 'u', 'e', 'ka', 'ko', 'mo', 'na', 'pa', 'ba', 'ta',
-  'ni', 'si', 'la', 'ng', 'mg', 'mga', 'ang', 'ay', 'at', 'sa', 'ya',
-  'r', 'y', 'n', 'g', 'k', 'p', 't', 's', 'm', 'b', 'd', 'l', 'h', 'w'
-]);
-
-function normalizeText(raw: string): string {
-  return raw
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/[\/\\]+/g, ' ')
+function fixPunctuationSpacing(text: string): string {
+  return text
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s*\.\s*/g, '. ')
+    .replace(/\s*\?\s*/g, '? ')
+    .replace(/\s*!\s*/g, '! ')
+    .replace(/\s+([,.\?!])/g, '$1')
+    .replace(/([,.\?!])(?=[A-Za-z])/g, '$1 ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function isVowelChar(c: string) {
+  return /[aeiouAEIOU]/.test(c);
+}
+function isConsonantChar(c: string) {
+  return /[bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ]/.test(c);
+}
+
 /**
- * Merge syllable stream into clean words.
- * - joins fragments that are < 0.35s apart
- * - joins 1-2 letter particles to the next/previous word
- * - preserves each merged word's start time for karaoke fill
+ * Convert raw MIDI/KAR lyric events into words for one line.
  */
-function mergeSyllablesToWords(
-  syllables: { text: string; time: number }[],
-  lineStart: number,
-  lineEnd: number
-): TimedWord[] {
+function buildWordsFromSyllables(
+  syllables: { rawText: string; time: number }[]
+): { text: string; time: number }[] {
   if (!syllables.length) return [];
 
-  // Clean & filter
-  const clean = syllables
-    .map(s => ({ text: normalizeText(s.text), time: Math.max(lineStart, s.time) }))
-    .filter(s => s.text.length > 0);
+  const hasAnySpaceMarker = syllables.some(s => /^\s|\s$/.test(s.rawText));
 
-  if (!clean.length) return [];
+  // Case 1: MIDI provides spacing markers => trust them completely
+  if (hasAnySpaceMarker) {
+    const words: { text: string; time: number }[] = [];
+    let current = '';
+    let currentStart = 0;
 
-  // Step 1: Merge ultra-close fragments (gap < 0.35s) or 1-char fragments
-  const merged: { text: string; time: number }[] = [];
-  for (let i = 0; i < clean.length; i++) {
-    const cur = clean[i];
-    const prev = merged[merged.length - 1];
-    const gap = prev ? cur.time - prev.time : 999;
+    const flush = () => {
+      const cleaned = current.replace(/\s+/g, ' ').trim();
+      if (cleaned) words.push({ text: cleaned, time: currentStart });
+      current = '';
+    };
 
-    const isTiny = cur.text.length <= 2;
-    const isVeryClose = prev && gap < 0.35;
+    for (const s of syllables) {
+      const raw = s.rawText;
+      const normalized = raw
+        .replace(/[\r\n]/g, ' ')
+        .replace(/\//g, ' ')
+        .replace(/\\|_/g, '');
 
-    // Join tiny particles/fragments to previous word if very close
-    if (prev && (isVeryClose || (isTiny && SHORT_PARTICLES.has(cur.text.toLowerCase())))) {
-      prev.text = `${prev.text}${cur.text}`.replace(/\s+/g, ' ').trim();
-      continue;
+      const hasLeadingSpace = /^\s/.test(normalized);
+      const hasTrailingSpace = /\s$/.test(normalized);
+      const trimmed = normalized.trim();
+      if (!trimmed) continue;
+
+      const continueHyphen = /-$/.test(trimmed) || /^-/.test(trimmed);
+
+      if (!current) {
+        current = trimmed;
+        currentStart = s.time;
+      } else if (hasLeadingSpace && !continueHyphen) {
+        flush();
+        current = trimmed;
+        currentStart = s.time;
+      } else {
+        current += trimmed;
+      }
+
+      if (hasTrailingSpace && !continueHyphen) {
+        flush();
+      }
     }
+    flush();
 
-    merged.push({ ...cur });
+    return words.map(w => ({ ...w, text: fixPunctuationSpacing(w.text) }));
   }
 
-  // Step 2: If a word is a single consonant fragment glued to previous (e.g. "bag"+"y"+"o")
-  const finalWords: { text: string; time: number }[] = [];
-  for (let i = 0; i < merged.length; i++) {
-    const cur = merged[i];
-    const prev = finalWords[finalWords.length - 1];
-    const next = merged[i + 1];
-    const gapNext = next ? next.time - cur.time : 999;
+  // Case 2: No spacing metadata => safe timing/phonetic fallback
+  const prepared = syllables
+    .map(s => {
+      const trimmed = s.rawText
+        .replace(/[\r\n\\/_]+/g, ' ')
+        .trim();
+      if (!trimmed) return null;
+      return {
+        text: trimmed,
+        time: s.time,
+        isFragment: trimmed.length <= 3
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    // If current is 1 char and next exists within 0.6s → merge with next
-    if (cur.text.length === 1 && next && gapNext < 0.6) {
-      next.text = `${cur.text}${next.text}`;
-      next.time = Math.min(cur.time, next.time);
+  const tokens: { text: string; time: number }[] = [];
+
+  for (let i = 0; i < prepared.length; i++) {
+    const cur = prepared[i];
+    const next = prepared[i + 1];
+    const prev = tokens[tokens.length - 1];
+
+    const gapToNext = next ? next.time - cur.time : 999;
+    const gapFromPrev = prev ? cur.time - prev.time : 999;
+
+    if (cur.isFragment && next && gapToNext <= 0.45) {
+      tokens.push({ text: `${cur.text}${next.text}`, time: cur.time });
+      i++;
       continue;
     }
 
-    // If previous ends with single consonant and current starts with vowel → merge
     if (
+      cur.isFragment &&
       prev &&
-      cur.time - prev.time < 0.55 &&
-      /[bcdfghjklmnpqrstvwxyz]$/i.test(prev.text) &&
-      /^[aeiou]/i.test(cur.text)
+      gapFromPrev <= 0.45 &&
+      (isConsonantChar(prev.text.slice(-1)) || isVowelChar(cur.text.charAt(0)))
     ) {
       prev.text = `${prev.text}${cur.text}`;
       continue;
     }
 
-    finalWords.push({ ...cur });
+    tokens.push({ text: cur.text, time: cur.time });
   }
 
-  // Step 3: Assign endTime
+  return tokens.map(t => ({ ...t, text: fixPunctuationSpacing(t.text) }));
+}
+
+function assignWordEndTimes(
+  tokens: { text: string; time: number }[],
+  lineStart: number,
+  lineEnd: number
+): TimedWord[] {
   const words: TimedWord[] = [];
-  for (let i = 0; i < finalWords.length; i++) {
-    const cur = finalWords[i];
-    const nextTime = finalWords[i + 1]?.time;
+  for (let i = 0; i < tokens.length; i++) {
+    const cur = tokens[i];
+    const nextTime = tokens[i + 1]?.time;
     const wStart = Math.max(lineStart, cur.time);
-    const wEnd =
-      nextTime !== undefined && nextTime > wStart
-        ? Math.min(lineEnd, nextTime)
-        : Math.max(wStart + 0.18, lineEnd);
 
-    const text = cur.text.replace(/\s+/g, ' ').trim();
-    if (text) words.push({ text, time: wStart, endTime: wEnd });
+    let wEnd: number;
+    if (nextTime !== undefined && nextTime > wStart) {
+      wEnd = Math.min(lineEnd, nextTime);
+    } else {
+      const remaining = Math.max(0.2, lineEnd - wStart);
+      wEnd = wStart + Math.min(remaining, Math.max(0.45, cur.text.length * 0.12));
+    }
+
+    const text = fixPunctuationSpacing(cur.text);
+    if (text) {
+      words.push({ text, time: wStart, endTime: Math.max(wStart + 0.12, wEnd) });
+    }
   }
-
   return words;
 }
 
 function buildTimedLinesFromRaw(
-  rawEvents: { time: number; text: string }[],
+  rawEvents: RawLyricEvent[],
   songDuration = 0
 ): TimedLine[] {
   const sorted = [...rawEvents]
-    .map(ev => ({ time: Math.max(0, ev.time), text: normalizeText(ev.text) }))
-    .filter(ev => ev.text.length > 0)
+    .map(ev => ({
+      time: Math.max(0, ev.time),
+      rawText: ev.rawText ?? ev.text,
+      text: (ev.text ?? '').trim()
+    }))
+    .filter(ev => ev.rawText.replace(/[\r\n\\/_]+/g, '').trim().length > 0)
     .sort((a, b) => a.time - b.time);
 
   if (!sorted.length) return [];
 
   const avgLen =
     sorted.reduce((sum, e) => sum + e.text.length, 0) / sorted.length;
-  const isSyllableStream = sorted.length > 35 || avgLen <= 4.5;
-  const slashEvents = sorted.reduce(
-    (n, e) => n + (e.text.match(/\//g)?.length || 0),
-    0
-  );
+  const isSyllableStream = sorted.length > 30 || avgLen <= 6;
 
-  // Single long blob case
-  if (sorted.length === 1 && sorted[0].text.length > 50) {
-    const parts = sorted[0].text
-      .split(/[\/\\]+|\s{2,}/)
-      .map(p => p.replace(/\s+/g, ' ').trim())
-      .filter(Boolean);
-    if (!parts.length) return [];
-
-    const start = Math.min(sorted[0].time || 0, 0.5);
-    const dur = songDuration > start + 5 ? songDuration - start - 1 : parts.length * 2.5;
-    const totalChars = parts.reduce((s, p) => s + p.length + 2, 0);
-
-    let cursor = start;
-    return parts.map((text, i) => {
-      const weight = (text.length + 2) / totalChars;
-      const d =
-        i === parts.length - 1
-          ? Math.max(1.2, start + dur - cursor)
-          : Math.max(1.0, dur * weight);
-      const lineStart = cursor;
-      const lineEnd = lineStart + d;
-      cursor = lineEnd;
-
-      const rawWords = text.split(/\s+/).filter(Boolean);
-      const words: TimedWord[] = [];
-      const wChars = rawWords.reduce((s, w) => s + w.length + 1, 0);
-      let wCursor = lineStart;
-      rawWords.forEach((w, idx) => {
-        const wDur =
-          idx === rawWords.length - 1
-            ? lineEnd - wCursor
-            : Math.max(0.1, (lineEnd - lineStart) * ((w.length + 1) / wChars));
-        words.push({ text: w, time: wCursor, endTime: wCursor + wDur });
-        wCursor += wDur;
-      });
-      return { time: lineStart, endTime: lineEnd, text, words };
-    });
-  }
-
-  // Slash-delimited lines
-  if (!isSyllableStream && slashEvents > 0) {
-    const firstTime = sorted[0].time;
-    const lastTime = sorted[sorted.length - 1].time;
-    const span = lastTime - firstTime;
-    const needsRescale = songDuration > 45 && span > 0 && span < songDuration * 0.75;
-
-    const targetStart = Math.max(0.3, firstTime);
-    const targetEnd = songDuration > targetStart + 10 ? songDuration - 0.5 : lastTime;
-    const targetSpan = Math.max(1, targetEnd - targetStart);
-
-    return sorted.map((ev, i) => {
-      const nextTime = sorted[i + 1]?.time;
-      const rawEnd =
-        nextTime !== undefined && nextTime > ev.time
-          ? nextTime
-          : Math.max(ev.time + 2.5, songDuration || ev.time + 2.5);
-
-      const cleanText = ev.text.replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
-      let lineStart = ev.time;
-      let lineEnd = rawEnd;
-
-      if (needsRescale && span > 0) {
-        lineStart = targetStart + ((ev.time - firstTime) / span) * targetSpan;
-        lineEnd = targetStart + ((rawEnd - firstTime) / span) * targetSpan;
-      }
-
-      if (lineEnd - lineStart < 1.1) lineEnd = lineStart + 1.1;
-
-      const rawWords = cleanText.split(/\s+/).filter(Boolean);
-      const words: TimedWord[] = [];
-      const wChars = rawWords.reduce((s, w) => s + w.length + 1, 0);
-      let wCursor = lineStart;
-      rawWords.forEach((w, idx) => {
-        const wDur =
-          idx === rawWords.length - 1
-            ? lineEnd - wCursor
-            : Math.max(0.1, (lineEnd - lineStart) * ((w.length + 1) / wChars));
-        words.push({ text: w, time: wCursor, endTime: wCursor + wDur });
-        wCursor += wDur;
-      });
-
-      return { time: lineStart, endTime: lineEnd, text: cleanText, words };
-    });
-  }
-
-  // Syllable stream → merge into clean words, group into lines
+  // Syllable stream (MIDI KAR)
   if (isSyllableStream) {
-    const groups: { syllables: { text: string; time: number }[] }[] = [];
-    let current: { text: string; time: number }[] = [];
+    const groups: { syllables: { rawText: string; time: number }[] }[] = [];
+    let current: { rawText: string; time: number }[] = [];
 
     const pushGroup = () => {
       if (current.length) {
@@ -313,23 +287,19 @@ function buildTimedLinesFromRaw(
     for (let i = 0; i < sorted.length; i++) {
       const ev = sorted[i];
       const nextTime = sorted[i + 1]?.time;
-      const rawText = ev.text;
-      const hasBreak =
-        /[\r\n\\]/.test(rawText) || /\/\s*$/.test(rawText) || /\\\s*$/.test(rawText);
+      const raw = ev.rawText;
 
-      const cleaned = rawText
-        .replace(/[\r\n\\]+/g, ' ')
-        .replace(/\/+\s*$/, '')
-        .replace(/\/+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const hasExplicitBreak =
+        /[\r\n]/.test(raw) ||
+        /\/\s*$/.test(raw) ||
+        /\\\s*$/.test(raw);
 
-      if (cleaned) current.push({ text: cleaned, time: ev.time });
+      current.push({ rawText: raw, time: ev.time });
 
       const gap = nextTime !== undefined ? nextTime - ev.time : 99;
-      const longGap = gap > 0.9;
+      const longGap = gap > 1.4;
 
-      if (hasBreak || longGap || current.length >= 14) {
+      if (hasExplicitBreak || longGap || current.length >= 16) {
         pushGroup();
       }
     }
@@ -351,11 +321,11 @@ function buildTimedLinesFromRaw(
               songDuration && songDuration > lastSyl.time ? songDuration : lastSyl.time + 2.5
             );
 
-      // ✅ KEY FIX: merge syllables into clean words
-      const words = mergeSyllablesToWords(syls, lineStart, lineEnd);
+      const tokens = buildWordsFromSyllables(syls);
+      const words = assignWordEndTimes(tokens, lineStart, lineEnd);
       if (!words.length) continue;
 
-      const joined = words.map(w => w.text).join(' ').replace(/\s+/g, ' ').trim();
+      const joined = fixPunctuationSpacing(words.map(w => w.text).join(' '));
       if (!joined) continue;
 
       lines.push({ time: lineStart, endTime: lineEnd, text: joined, words });
@@ -363,10 +333,10 @@ function buildTimedLinesFromRaw(
     return lines;
   }
 
-  // Normal event stream (one line per event)
+  // Normal line events
   return sorted
     .map((ev, i) => {
-      const text = normalizeText(ev.text);
+      const text = fixPunctuationSpacing(ev.rawText.replace(/[\r\n\\/]+/g, ' '));
       if (!text) return null;
       const nextTime = sorted[i + 1]?.time;
       const endTime =
@@ -406,6 +376,9 @@ export default function App() {
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [playerDuration, setPlayerDuration] = useState(0);
+  const [volume, setVolume] = useState(0.8);
+  const [prevVolume, setPrevVolume] = useState(0.8);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [timedLines, setTimedLines] = useState<TimedLine[]>([]);
   const [syncOffset, setSyncOffset] = useState(0);
@@ -417,21 +390,73 @@ export default function App() {
   const [shuffleBg, setShuffleBg] = useState<boolean>(true);
   const [activeBgIndex, setActiveBgIndex] = useState<number>(0);
 
-  // SoundFont selection state
   const [soundfonts, setSoundfonts] = useState<SoundFontOption[]>(SOUNDFONT_OPTIONS);
   const [selectedSoundfontId, setSelectedSoundfontId] = useState<string>('default');
   const [customSoundfontUrl, setCustomSoundfontUrl] = useState<string | null>(null);
   const [customSoundfontName, setCustomSoundfontName] = useState<string>('');
   const [soundfontError, setSoundfontError] = useState<string | null>(null);
 
+  const [queue, setQueue] = useState<Song[]>([]);
+  const [autoNext, setAutoNext] = useState<boolean>(true);
+  const [showReservePicker, setShowReservePicker] = useState<boolean>(false);
+  const [reserveSearch, setReserveSearch] = useState<string>('');
+
   const synthRef = useRef<WorkletSynthesizer | null>(null);
   const seqRef = useRef<Sequencer | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const masterGainRef = useRef<GainNode | null>(null);
   const rafRef = useRef<number | null>(null);
   const loadedSongIdRef = useRef<string | null>(null);
   const importLockRef = useRef(false);
   const beepCtxRef = useRef<AudioContext | null>(null);
   const loadedSoundfontIdRef = useRef<string | null>(null);
+  const songEndedRef = useRef<boolean>(false);
+  const volumeRef = useRef<number>(0.8);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  function applySynthVolume(v: number) {
+    const clamped = Math.min(1, Math.max(0, v));
+    // Apply master GainNode (controls actual loudness including boost)
+    if (masterGainRef.current) {
+      try {
+        masterGainRef.current.gain.value = clamped * 1.6;
+      } catch {
+        // ignore
+      }
+    }
+    // Also send MIDI CC7 + CC11 for compatibility
+    const synth = synthRef.current;
+    if (synth) {
+      const cc = Math.round(clamped * 127);
+      try {
+        (synth as any).controllerChange?.(7, cc);
+        (synth as any).controllerChange?.(11, cc);
+        if (typeof (synth as any).setMasterVolume === 'function') {
+          (synth as any).setMasterVolume(clamped);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  useEffect(() => {
+    volumeRef.current = volume;
+    applySynthVolume(volume);
+    try {
+      localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
+    } catch {
+      // ignore
+    }
+  }, [volume]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   async function refreshSongs() {
     try {
@@ -599,6 +624,23 @@ export default function App() {
       } else if (savedSf === 'custom') {
         setSelectedSoundfontId('default');
       }
+
+      const savedQueue = localStorage.getItem(QUEUE_STORAGE_KEY);
+      if (savedQueue) {
+        const parsedQ = JSON.parse(savedQueue) as Song[];
+        if (Array.isArray(parsedQ)) setQueue(parsedQ);
+      }
+
+      const savedVol = localStorage.getItem(VOLUME_STORAGE_KEY);
+      if (savedVol !== null) {
+        const v = Number(savedVol);
+        if (!Number.isNaN(v)) {
+          const clamped = Math.min(1, Math.max(0, v));
+          setVolume(clamped);
+          setPrevVolume(clamped || 0.8);
+          volumeRef.current = clamped;
+        }
+      }
     } catch {
       // ignore corrupt storage
     }
@@ -636,6 +678,10 @@ export default function App() {
   const karaokeFiltered = useMemo(() => songs.filter(song =>
     `${song.title} ${song.artist}`.toLowerCase().includes(karaokeQuery.toLowerCase())
   ), [songs, karaokeQuery]);
+
+  const reserveFiltered = useMemo(() => songs.filter(song =>
+    `${song.title} ${song.artist}`.toLowerCase().includes(reserveSearch.toLowerCase())
+  ), [songs, reserveSearch]);
 
   async function onImportFiles(rawFiles: File[]) {
     if (!rawFiles.length || importLockRef.current) return;
@@ -732,12 +778,55 @@ export default function App() {
     await refreshSongs();
   }
 
+  function persistQueue(next: Song[]) {
+    setQueue(next);
+    try {
+      localStorage.setItem(
+        QUEUE_STORAGE_KEY,
+        JSON.stringify(next.map(s => ({
+          id: s.id,
+          title: s.title,
+          artist: s.artist,
+          durationSeconds: s.durationSeconds,
+          midiData: s.midiData
+        })))
+      );
+    } catch {
+      // ignore quota
+    }
+  }
+
+  function reserveSong(song: Song) {
+    if (!song?.id) return;
+    if (playingSong?.id === song.id) return;
+    if (queue.some(q => q.id === song.id)) return;
+    persistQueue([...queue, song]);
+    setShowReservePicker(false);
+    setReserveSearch('');
+  }
+
+  function removeFromQueue(songId: string) {
+    persistQueue(queue.filter(q => q.id !== songId));
+  }
+
+  function clearQueue() {
+    persistQueue([]);
+  }
+
+  async function playReservedNow() {
+    const next = queue[0];
+    if (!next) return;
+    persistQueue(queue.slice(1));
+    await startKaraoke(next, true);
+  }
+
   async function startKaraoke(song: Song, autoPlay = true) {
     if (!song.midiData) return;
     setSelected(null);
     stopPlayback();
     clearCountdown();
     loadedSongIdRef.current = null;
+    songEndedRef.current = false;
     setPlayingSong(song);
     setPage('Karaoke');
     setCurrentTime(0);
@@ -750,10 +839,14 @@ export default function App() {
       const midi = new Midi(song.midiData.slice(0));
       if (midi.duration) setPlayerDuration(midi.duration);
 
-      let rawEvents: { time: number; text: string }[] = [];
+      let rawEvents: RawLyricEvent[] = [];
 
       if (song.lyrics?.length) {
-        rawEvents = song.lyrics.map(l => ({ time: l.time, text: l.text }));
+        rawEvents = song.lyrics.map(l => ({
+          time: l.time,
+          text: String(l.text),
+          rawText: String(l.text)
+        }));
       }
 
       if (!rawEvents.length) {
@@ -782,7 +875,7 @@ export default function App() {
                 : typeof l.ticks === 'number'
                 ? ticksToSec(l.ticks)
                 : 0;
-            rawEvents.push({ time, text: String(l.text) });
+            rawEvents.push({ time, text: String(l.text), rawText: String(l.text) });
           }
         }
 
@@ -799,7 +892,7 @@ export default function App() {
                     : typeof l.ticks === 'number'
                     ? ticksToSec(l.ticks)
                     : 0;
-                rawEvents.push({ time, text: String(l.text) });
+                rawEvents.push({ time, text: String(l.text), rawText: String(l.text) });
               }
             }
           }
@@ -810,20 +903,65 @@ export default function App() {
       setTimedLines(built);
 
       if (autoPlay) {
-        runCountdownAndPlay(song);
+        runCountdownAndPlay(song, built);
       }
     } catch {
       setTimedLines([]);
     }
   }
 
-  function runCountdownAndPlay(song: Song) {
+  function runCountdownAndPlay(song: Song, lines: TimedLine[]) {
+    const midiData = song.midiData;
+    if (!midiData) return;
+
     clearCountdown();
     getBeepContext();
 
-    let count = 5;
+    const firstLyricTime = lines.length > 0 ? Math.max(0, lines[0].time) : 0;
+    const preRoll = 5;
+    const startAt = Math.max(0, firstLyricTime - preRoll);
+    const countdownSeconds = Math.ceil(firstLyricTime - startAt);
+    const effectiveCount = countdownSeconds > 0 ? countdownSeconds : 3;
+
+    let count = effectiveCount;
     setCountdown(count);
     playCountdownBeep(count);
+
+    const beginPlayback = async () => {
+      try {
+        const { seq } = await ensureSynth();
+        const ctx = audioCtxRef.current!;
+        if (ctx.state === 'suspended') await ctx.resume();
+
+        seq.pause();
+        (seq as any).loadNewSongList([{ binary: midiData.slice(0) }]);
+        loadedSongIdRef.current = song.id;
+
+        seq.currentTime = startAt;
+        setCurrentTime(startAt);
+        applySynthVolume(volumeRef.current);
+
+        seq.play();
+        setIsPlaying(true);
+        songEndedRef.current = false;
+
+        const tick = () => {
+          if (!seqRef.current) return;
+          const t = seqRef.current.currentTime;
+          setCurrentTime(t >= 0 ? t : 0);
+          const maxDur = playerDuration || song.durationSeconds || 0;
+          if (maxDur > 0 && t >= maxDur - 0.05) {
+            handleSongEnded();
+            return;
+          }
+          rafRef.current = requestAnimationFrame(tick);
+        };
+        rafRef.current = requestAnimationFrame(tick);
+      } catch (err) {
+        console.error(err);
+        setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
+      }
+    };
 
     countdownTimerRef.current = window.setInterval(() => {
       count -= 1;
@@ -836,7 +974,7 @@ export default function App() {
         clearCountdownIntervalOnly();
         window.setTimeout(() => {
           setCountdown(null);
-          void playSongDirect(song);
+          void beginPlayback();
         }, 650);
       }
     }, 1000);
@@ -879,6 +1017,7 @@ export default function App() {
     const sfChanged = loadedSoundfontIdRef.current !== activeSf.id;
 
     if (synthRef.current && seqRef.current && !sfChanged) {
+      applySynthVolume(volumeRef.current);
       return { synth: synthRef.current, seq: seqRef.current };
     }
 
@@ -889,6 +1028,7 @@ export default function App() {
         await synthRef.current.soundBankManager.addSoundBank(sfBuf, 'default');
         loadedSoundfontIdRef.current = activeSf.id;
         setSoundfontError(null);
+        applySynthVolume(volumeRef.current);
         return { synth: synthRef.current, seq: seqRef.current! };
       }
 
@@ -913,10 +1053,17 @@ export default function App() {
       loadedSoundfontIdRef.current = activeSf.id;
       setSoundfontError(null);
 
-      synth.connect(ctx.destination);
-      const seq = new Sequencer(synth);
+      // Master gain node gives true soft/loud control
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = Math.min(1, Math.max(0, volumeRef.current)) * 1.6;
+      masterGainRef.current = masterGain;
+      masterGain.connect(ctx.destination);
 
+      synth.connect(masterGain);
       synthRef.current = synth;
+      applySynthVolume(volumeRef.current);
+
+      const seq = new Sequencer(synth);
       seqRef.current = seq;
       return { synth, seq };
     } finally {
@@ -924,34 +1071,18 @@ export default function App() {
     }
   }
 
-  async function playSongDirect(song: Song) {
-    if (!song.midiData) return;
-    try {
-      const { seq } = await ensureSynth();
-      const ctx = audioCtxRef.current!;
-      if (ctx.state === 'suspended') await ctx.resume();
+  function handleSongEnded() {
+    if (songEndedRef.current) return;
+    songEndedRef.current = true;
 
-      seq.pause();
-      (seq as any).loadNewSongList([{ binary: song.midiData.slice(0) }]);
-      loadedSongIdRef.current = song.id;
-      seq.currentTime = 0;
-      seq.play();
-      setIsPlaying(true);
+    stopPlayback();
 
-      const tick = () => {
-        if (!seqRef.current) return;
-        const t = seqRef.current.currentTime;
-        setCurrentTime(t >= 0 ? t : 0);
-        if (playerDuration > 0 && t >= playerDuration) {
-          stopPlayback();
-          return;
-        }
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
-    } catch (err) {
-      console.error(err);
-      setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
+    if (autoNext && queue.length > 0) {
+      const [next, ...rest] = queue;
+      persistQueue(rest);
+      window.setTimeout(() => {
+        void startKaraoke(next, true);
+      }, 700);
     }
   }
 
@@ -967,7 +1098,7 @@ export default function App() {
     }
 
     if (loadedSongIdRef.current === null && currentTime === 0) {
-      runCountdownAndPlay(playingSong);
+      runCountdownAndPlay(playingSong, timedLines);
       return;
     }
 
@@ -985,15 +1116,18 @@ export default function App() {
         seq.currentTime = currentTime;
       }
 
+      applySynthVolume(volumeRef.current);
       seq.play();
       setIsPlaying(true);
+      songEndedRef.current = false;
 
       const tick = () => {
         if (!seqRef.current) return;
         const t = seqRef.current.currentTime;
         setCurrentTime(t >= 0 ? t : 0);
-        if (playerDuration > 0 && t >= playerDuration) {
-          stopPlayback();
+        const maxDur = playerDuration || playingSong.durationSeconds || 0;
+        if (maxDur > 0 && t >= maxDur - 0.05) {
+          handleSongEnded();
           return;
         }
         rafRef.current = requestAnimationFrame(tick);
@@ -1016,6 +1150,38 @@ export default function App() {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     setCurrentTime(0);
     setIsPlaying(false);
+  }
+
+  function nudgeVolume(delta: number) {
+    setVolume(v => Math.min(1, Math.max(0, +(v + delta).toFixed(2))));
+  }
+
+  function toggleMute() {
+    if (volume > 0) {
+      setPrevVolume(volume);
+      setVolume(0);
+    } else {
+      setVolume(prevVolume > 0 ? prevVolume : 0.8);
+    }
+  }
+
+  function resetVolume() {
+    setVolume(0.8);
+    setPrevVolume(0.8);
+  }
+
+  async function toggleFullscreen() {
+    const el = stageRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // ignore
+    }
   }
 
   const favoriteCount = songs.filter(song => song.favorite).length;
@@ -1046,6 +1212,42 @@ export default function App() {
     }
     return idx;
   }, [timedLines, syncTime]);
+
+  const activeLineRows = useMemo(() => {
+    if (activeLyricIndex < 0) {
+      return {
+        row1: [] as (TimedWord & { idx: number })[],
+        row2: [] as (TimedWord & { idx: number })[]
+      };
+    }
+    const line = timedLines[activeLyricIndex];
+    if (!line?.words?.length) return { row1: [], row2: [] };
+
+    const indexed = line.words.map((w, idx) => ({ ...w, idx }));
+    if (indexed.length <= 1) return { row1: indexed, row2: [] };
+
+    const totalChars = indexed.reduce((s, w) => s + w.text.length + 1, 0);
+    if (totalChars <= 34) {
+      return { row1: indexed, row2: [] as (TimedWord & { idx: number })[] };
+    }
+
+    let sum = 0;
+    let splitAt = Math.ceil(indexed.length / 2);
+    const half = totalChars / 2;
+    for (let i = 0; i < indexed.length - 1; i++) {
+      sum += indexed[i].text.length + 1;
+      if (sum >= half) {
+        splitAt = i + 1;
+        break;
+      }
+    }
+    splitAt = Math.max(1, Math.min(indexed.length - 1, splitAt));
+
+    return {
+      row1: indexed.slice(0, splitAt),
+      row2: indexed.slice(splitAt)
+    };
+  }, [timedLines, activeLyricIndex]);
 
   function onUploadBackgrounds(files: FileList | null) {
     if (!files?.length) return;
@@ -1119,6 +1321,22 @@ export default function App() {
 
   const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
   const activeSoundfont = getActiveSoundfont();
+  const nextReservedSong = queue[0] || null;
+
+  function renderWordSpan(word: TimedWord & { idx: number }, lineIdx: number) {
+    const sung = syncTime >= word.time;
+    const active = syncTime >= word.time && syncTime < word.endTime;
+    return (
+      <span
+        key={`${lineIdx}-${word.idx}`}
+        className={`tv-word ${sung ? 'tv-word-sung' : 'tv-word-pending'} ${
+          active ? 'tv-word-active' : ''
+        }`}
+      >
+        {word.text}
+      </span>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -1193,7 +1411,7 @@ export default function App() {
                 <Stat icon={<Music2/>} label="TOTAL SONGS" value={songs.length.toLocaleString()}/>
                 <Stat icon={<Disc3/>} label="MIDI FILES" value={midiCount.toLocaleString()}/>
                 <Stat icon={<Star/>} label="FAVORITES" value={favoriteCount.toLocaleString()}/>
-                <Stat icon={<Headphones/>} label="PLAYLISTS" value="0"/>
+                <Stat icon={<Headphones/>} label="PLAYLISTS" value={queue.length.toLocaleString()}/>
               </div>
 
               <div className="section-heading">
@@ -1353,7 +1571,10 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div className="karaoke-video-stage">
+                <div
+                  ref={stageRef}
+                  className={`karaoke-video-stage ${isFullscreen ? 'karaoke-fullscreen' : ''}`}
+                >
                   {currentBg && currentBg.type === 'image' && (
                     <div
                       key={currentBg.id}
@@ -1390,10 +1611,12 @@ export default function App() {
                         <span className="counter-total">{timedLines.length}</span>
                       </div>
                       <button
-                        className="text-btn karaoke-close-btn"
+                        className="karaoke-close-btn"
                         onClick={() => { stopPlayback(); setPlayingSong(null); }}
+                        title="Close Karaoke"
                       >
-                        CLOSE ✕
+                        <span>CLOSE</span>
+                        <X size={13} />
                       </button>
                     </div>
                   </div>
@@ -1428,24 +1651,16 @@ export default function App() {
                           </div>
                         )}
 
-                        <div className="karaoke-tv-line tv-current-line">
-                          {activeLine.words.length > 0 ? (
-                            activeLine.words.map((word, wIdx) => {
-                              const sung = syncTime >= word.time;
-                              const active = syncTime >= word.time && syncTime < word.endTime;
-                              return (
-                                <span
-                                  key={`${activeLyricIndex}-${wIdx}`}
-                                  className={`tv-word ${sung ? 'tv-word-sung' : 'tv-word-pending'} ${
-                                    active ? 'tv-word-active' : ''
-                                  }`}
-                                >
-                                  {word.text}{' '}
-                                </span>
-                              );
-                            })
-                          ) : (
-                            <span className="tv-word tv-word-sung">{activeLine.text}</span>
+                        <div className="karaoke-tv-current-block">
+                          <div className="karaoke-tv-line tv-current-line">
+                            {activeLineRows.row1.length > 0
+                              ? activeLineRows.row1.map(w => renderWordSpan(w, activeLyricIndex))
+                              : activeLine.text}
+                          </div>
+                          {activeLineRows.row2.length > 0 && (
+                            <div className="karaoke-tv-line tv-current-line tv-current-line-2">
+                              {activeLineRows.row2.map(w => renderWordSpan(w, activeLyricIndex))}
+                            </div>
                           )}
                         </div>
 
@@ -1474,6 +1689,51 @@ export default function App() {
                         <div className="karaoke-wait-sub">Listen to the melody…</div>
                       </div>
                     )}
+                  </div>
+
+                  <div className="karaoke-queue-bar">
+                    <div className="queue-next-info">
+                      <span className="queue-label">NEXT UP:</span>
+                      {nextReservedSong ? (
+                        <span className="queue-next-title">
+                          {nextReservedSong.title}{' '}
+                          <small>· {nextReservedSong.artist} · {formatDuration(nextReservedSong.durationSeconds)}</small>
+                        </span>
+                      ) : (
+                        <span className="queue-empty-text">No reserved song</span>
+                      )}
+                    </div>
+                    <div className="queue-actions">
+                      <button
+                        className={`karaoke-mini-btn ${autoNext ? 'active' : ''}`}
+                        onClick={() => setAutoNext(v => !v)}
+                        title="Auto play next reserved song"
+                      >
+                        AUTO-NEXT {autoNext ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        className="karaoke-mini-btn"
+                        onClick={() => setShowReservePicker(true)}
+                      >
+                        <Plus size={13}/> RESERVE
+                      </button>
+                      {nextReservedSong && (
+                        <button
+                          className="karaoke-mini-btn"
+                          onClick={() => void playReservedNow()}
+                        >
+                          SKIP NEXT →
+                        </button>
+                      )}
+                      {queue.length > 0 && (
+                        <button
+                          className="karaoke-mini-btn"
+                          onClick={clearQueue}
+                        >
+                          CLEAR ({queue.length})
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="karaoke-player-bottom">
@@ -1536,14 +1796,62 @@ export default function App() {
                       )}
 
                       <button
-                        className="karaoke-mini-toggle"
-                        onClick={() => {
-                          const el = document.querySelector('.karaoke-video-stage');
-                          if (el?.requestFullscreen) void el.requestFullscreen();
-                        }}
-                        title="Fullscreen"
+                        className={`karaoke-mini-toggle ${isFullscreen ? 'active' : ''}`}
+                        onClick={() => void toggleFullscreen()}
+                        title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                       >
-                        <Tv2 size={15} />
+                        {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                      </button>
+                    </div>
+
+                    <div className="karaoke-volume-row">
+                      <button
+                        className="karaoke-volume-mute"
+                        onClick={toggleMute}
+                        title={volume === 0 ? 'Unmute' : 'Mute'}
+                      >
+                        {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                      </button>
+
+                      <button
+                        className="karaoke-volume-step"
+                        onClick={() => nudgeVolume(-0.1)}
+                        title="Volume down"
+                      >
+                        −
+                      </button>
+
+                      <span className="karaoke-volume-label">VOL</span>
+
+                      <input
+                        className="karaoke-volume-slider"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={volume}
+                        onChange={e => setVolume(Number(e.target.value))}
+                        style={{
+                          background: `linear-gradient(to right, #3b82f6 0%, #3b82f6 ${volume * 100}%, rgba(255,255,255,0.28) ${volume * 100}%, rgba(255,255,255,0.28) 100%)`
+                        }}
+                      />
+
+                      <button
+                        className="karaoke-volume-step"
+                        onClick={() => nudgeVolume(0.1)}
+                        title="Volume up"
+                      >
+                        +
+                      </button>
+
+                      <span className="karaoke-volume-value">{Math.round(volume * 100)}%</span>
+
+                      <button
+                        className="karaoke-volume-reset"
+                        onClick={resetVolume}
+                        title="Reset volume to 80%"
+                      >
+                        RESET
                       </button>
                     </div>
 
@@ -1589,7 +1897,7 @@ export default function App() {
               <div className="control-grid">
                 <Control label="TEMPO" value="100%" detail="0.5× – 2.0×"/>
                 <Control label="KEY / TRANSPOSE" value="0 semitones" detail="-12 to +12"/>
-                <Control label="MASTER VOLUME" value="80%" detail="0 – 100%"/>
+                <Control label="MASTER VOLUME" value={`${Math.round(volume * 100)}%`} detail="0 – 100%"/>
                 <Control label="SOUNDFONT" value={activeSoundfont.name} detail="Selected in Settings"/>
               </div>
               <div className="notice">
@@ -1782,6 +2090,57 @@ export default function App() {
             </div>
             <div className="notice">
               MIDI file indexed successfully and saved in your local library.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showReservePicker && (
+        <div className="modal-backdrop" onClick={() => setShowReservePicker(false)}>
+          <div className="reserve-modal" onClick={e => e.stopPropagation()}>
+            <div className="reserve-modal-head">
+              <div>
+                <div className="eyebrow">RESERVED SONG QUEUE</div>
+                <h2>Reserve Next Song</h2>
+              </div>
+              <button className="close-btn" onClick={() => setShowReservePicker(false)}>
+                <X size={18}/>
+              </button>
+            </div>
+            <div className="search-box" style={{ width: '100%', marginBottom: '12px' }}>
+              <Search size={16}/>
+              <input
+                placeholder="Search song title or artist..."
+                value={reserveSearch}
+                onChange={e => setReserveSearch(e.target.value)}
+              />
+              {reserveSearch && <X size={15} onClick={() => setReserveSearch('')}/>}
+            </div>
+            <div className="reserve-list">
+              {reserveFiltered.length === 0 ? (
+                <div className="notice">No songs found.</div>
+              ) : (
+                reserveFiltered.map(song => {
+                  const isQueued = queue.some(q => q.id === song.id);
+                  const isCurrent = playingSong?.id === song.id;
+                  return (
+                    <div className="reserve-row" key={song.id}>
+                      <div className="song-cover"><Music2 size={16}/></div>
+                      <div className="reserve-row-info">
+                        <strong>{song.title}</strong>
+                        <small>{song.artist} · {formatDuration(song.durationSeconds)}</small>
+                      </div>
+                      <button
+                        className="primary-btn"
+                        disabled={isQueued || isCurrent}
+                        onClick={() => reserveSong(song)}
+                      >
+                        {isCurrent ? 'PLAYING' : isQueued ? 'RESERVED' : '+ RESERVE'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

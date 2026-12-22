@@ -12,6 +12,10 @@ function safeId(): string {
   return `song-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/**
+ * Reads raw MIDI meta text/lyric events directly from the binary buffer
+ * so original spaces/slashes/line breaks are preserved without loss.
+ */
 function readRawMidiLyrics(bytes: ArrayBuffer): { ticks: number; text: string }[] {
   const data = new Uint8Array(bytes);
   const len = data.length;
@@ -70,6 +74,7 @@ function readRawMidiLyrics(bytes: ArrayBuffer): { ticks: number; text: string }[
           const metaLen = readVarLen();
           if (type === 0x05 || type === 0x01) {
             const text = readStr(metaLen);
+            // Preserve exact trailing/leading spaces from MIDI karaoke files!
             if (text.trim()) events.push({ ticks, text });
           } else {
             pos += metaLen;
@@ -183,7 +188,7 @@ export async function inspectMidi(file: File): Promise<Song> {
 }
 
 export function formatDuration(seconds?: number): string {
-  if (!seconds || !Number.isFinite(seconds)) return '--:--';
+  if (!seconds || !Number.isFinite(seconds)) return '0:00';
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
   return `${mins}:${String(secs).padStart(2, '0')}`;
