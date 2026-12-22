@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AudioLines, CheckCircle2, Disc3, FolderOpen, Headphones, Home, ListMusic,
   Loader2, Maximize2, Minimize2, Music2, Pause, Play, Plus, Search, Settings,
-  SlidersHorizontal, Square, Star, Tv2, Upload, Volume2, VolumeX, WandSparkles, X
+  SlidersHorizontal, Square, Star, Tv2, Upload, WandSparkles, X
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { Midi } from '@tonejs/midi';
@@ -69,7 +69,6 @@ const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
 const SF_CUSTOM_URL_KEY = 'hayahay_sf_custom_url_v1';
 const SF_CUSTOM_NAME_KEY = 'hayahay_sf_custom_name_v1';
 const QUEUE_STORAGE_KEY = 'hayahay_queue_v1';
-const VOLUME_STORAGE_KEY = 'hayahay_volume_v1';
 
 const SOUNDFONT_OPTIONS: SoundFontOption[] = [
   {
@@ -100,8 +99,6 @@ const SOUNDFONT_OPTIONS: SoundFontOption[] = [
 
 /* ============================================================
    GENERIC MIDI/KAR LYRICS PARSER
-   Uses spacing & slash markers from the MIDI file as the
-   primary source of truth — no hardcoded word lists.
    ============================================================ */
 
 function fixPunctuationSpacing(text: string): string {
@@ -123,9 +120,6 @@ function isConsonantChar(c: string) {
   return /[bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ]/.test(c);
 }
 
-/**
- * Convert raw MIDI/KAR lyric events into words for one line.
- */
 function buildWordsFromSyllables(
   syllables: { rawText: string; time: number }[]
 ): { text: string; time: number }[] {
@@ -133,7 +127,6 @@ function buildWordsFromSyllables(
 
   const hasAnySpaceMarker = syllables.some(s => /^\s|\s$/.test(s.rawText));
 
-  // Case 1: MIDI provides spacing markers => trust them completely
   if (hasAnySpaceMarker) {
     const words: { text: string; time: number }[] = [];
     let current = '';
@@ -179,7 +172,6 @@ function buildWordsFromSyllables(
     return words.map(w => ({ ...w, text: fixPunctuationSpacing(w.text) }));
   }
 
-  // Case 2: No spacing metadata => safe timing/phonetic fallback
   const prepared = syllables
     .map(s => {
       const trimmed = s.rawText
@@ -272,7 +264,6 @@ function buildTimedLinesFromRaw(
     sorted.reduce((sum, e) => sum + e.text.length, 0) / sorted.length;
   const isSyllableStream = sorted.length > 30 || avgLen <= 6;
 
-  // Syllable stream (MIDI KAR)
   if (isSyllableStream) {
     const groups: { syllables: { rawText: string; time: number }[] }[] = [];
     let current: { rawText: string; time: number }[] = [];
@@ -333,7 +324,6 @@ function buildTimedLinesFromRaw(
     return lines;
   }
 
-  // Normal line events
   return sorted
     .map((ev, i) => {
       const text = fixPunctuationSpacing(ev.rawText.replace(/[\r\n\\/]+/g, ' '));
@@ -376,12 +366,9 @@ export default function App() {
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [playerDuration, setPlayerDuration] = useState(0);
-  const [volume, setVolume] = useState(0.8);
-  const [prevVolume, setPrevVolume] = useState(0.8);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [timedLines, setTimedLines] = useState<TimedLine[]>([]);
-  const [syncOffset, setSyncOffset] = useState(0);
 
   const [countdown, setCountdown] = useState<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
@@ -404,51 +391,13 @@ export default function App() {
   const synthRef = useRef<WorkletSynthesizer | null>(null);
   const seqRef = useRef<Sequencer | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const masterGainRef = useRef<GainNode | null>(null);
   const rafRef = useRef<number | null>(null);
   const loadedSongIdRef = useRef<string | null>(null);
   const importLockRef = useRef(false);
   const beepCtxRef = useRef<AudioContext | null>(null);
   const loadedSoundfontIdRef = useRef<string | null>(null);
   const songEndedRef = useRef<boolean>(false);
-  const volumeRef = useRef<number>(0.8);
   const stageRef = useRef<HTMLDivElement | null>(null);
-
-  function applySynthVolume(v: number) {
-    const clamped = Math.min(1, Math.max(0, v));
-    // Apply master GainNode (controls actual loudness including boost)
-    if (masterGainRef.current) {
-      try {
-        masterGainRef.current.gain.value = clamped * 1.6;
-      } catch {
-        // ignore
-      }
-    }
-    // Also send MIDI CC7 + CC11 for compatibility
-    const synth = synthRef.current;
-    if (synth) {
-      const cc = Math.round(clamped * 127);
-      try {
-        (synth as any).controllerChange?.(7, cc);
-        (synth as any).controllerChange?.(11, cc);
-        if (typeof (synth as any).setMasterVolume === 'function') {
-          (synth as any).setMasterVolume(clamped);
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  useEffect(() => {
-    volumeRef.current = volume;
-    applySynthVolume(volume);
-    try {
-      localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
-    } catch {
-      // ignore
-    }
-  }, [volume]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -630,17 +579,6 @@ export default function App() {
         const parsedQ = JSON.parse(savedQueue) as Song[];
         if (Array.isArray(parsedQ)) setQueue(parsedQ);
       }
-
-      const savedVol = localStorage.getItem(VOLUME_STORAGE_KEY);
-      if (savedVol !== null) {
-        const v = Number(savedVol);
-        if (!Number.isNaN(v)) {
-          const clamped = Math.min(1, Math.max(0, v));
-          setVolume(clamped);
-          setPrevVolume(clamped || 0.8);
-          volumeRef.current = clamped;
-        }
-      }
     } catch {
       // ignore corrupt storage
     }
@@ -805,10 +743,6 @@ export default function App() {
     setReserveSearch('');
   }
 
-  function removeFromQueue(songId: string) {
-    persistQueue(queue.filter(q => q.id !== songId));
-  }
-
   function clearQueue() {
     persistQueue([]);
   }
@@ -832,7 +766,6 @@ export default function App() {
     setCurrentTime(0);
     setPlayerDuration(song.durationSeconds || 0);
     setIsPlaying(false);
-    setSyncOffset(0);
     setActiveBgIndex(Math.floor(Math.random() * Math.max(1, backgrounds.length)));
 
     try {
@@ -939,7 +872,6 @@ export default function App() {
 
         seq.currentTime = startAt;
         setCurrentTime(startAt);
-        applySynthVolume(volumeRef.current);
 
         seq.play();
         setIsPlaying(true);
@@ -1017,7 +949,6 @@ export default function App() {
     const sfChanged = loadedSoundfontIdRef.current !== activeSf.id;
 
     if (synthRef.current && seqRef.current && !sfChanged) {
-      applySynthVolume(volumeRef.current);
       return { synth: synthRef.current, seq: seqRef.current };
     }
 
@@ -1028,7 +959,6 @@ export default function App() {
         await synthRef.current.soundBankManager.addSoundBank(sfBuf, 'default');
         loadedSoundfontIdRef.current = activeSf.id;
         setSoundfontError(null);
-        applySynthVolume(volumeRef.current);
         return { synth: synthRef.current, seq: seqRef.current! };
       }
 
@@ -1053,15 +983,8 @@ export default function App() {
       loadedSoundfontIdRef.current = activeSf.id;
       setSoundfontError(null);
 
-      // Master gain node gives true soft/loud control
-      const masterGain = ctx.createGain();
-      masterGain.gain.value = Math.min(1, Math.max(0, volumeRef.current)) * 1.6;
-      masterGainRef.current = masterGain;
-      masterGain.connect(ctx.destination);
-
-      synth.connect(masterGain);
+      synth.connect(ctx.destination);
       synthRef.current = synth;
-      applySynthVolume(volumeRef.current);
 
       const seq = new Sequencer(synth);
       seqRef.current = seq;
@@ -1116,7 +1039,6 @@ export default function App() {
         seq.currentTime = currentTime;
       }
 
-      applySynthVolume(volumeRef.current);
       seq.play();
       setIsPlaying(true);
       songEndedRef.current = false;
@@ -1152,24 +1074,6 @@ export default function App() {
     setIsPlaying(false);
   }
 
-  function nudgeVolume(delta: number) {
-    setVolume(v => Math.min(1, Math.max(0, +(v + delta).toFixed(2))));
-  }
-
-  function toggleMute() {
-    if (volume > 0) {
-      setPrevVolume(volume);
-      setVolume(0);
-    } else {
-      setVolume(prevVolume > 0 ? prevVolume : 0.8);
-    }
-  }
-
-  function resetVolume() {
-    setVolume(0.8);
-    setPrevVolume(0.8);
-  }
-
   async function toggleFullscreen() {
     const el = stageRef.current;
     if (!el) return;
@@ -1201,17 +1105,15 @@ export default function App() {
     }
   };
 
-  const syncTime = currentTime + syncOffset;
-
   const activeLyricIndex = useMemo(() => {
     if (!timedLines.length) return -1;
     let idx = -1;
     for (let i = 0; i < timedLines.length; i++) {
-      if (timedLines[i].time <= syncTime) idx = i;
+      if (timedLines[i].time <= currentTime) idx = i;
       else break;
     }
     return idx;
-  }, [timedLines, syncTime]);
+  }, [timedLines, currentTime]);
 
   const activeLineRows = useMemo(() => {
     if (activeLyricIndex < 0) {
@@ -1324,8 +1226,8 @@ export default function App() {
   const nextReservedSong = queue[0] || null;
 
   function renderWordSpan(word: TimedWord & { idx: number }, lineIdx: number) {
-    const sung = syncTime >= word.time;
-    const active = syncTime >= word.time && syncTime < word.endTime;
+    const sung = currentTime >= word.time;
+    const active = currentTime >= word.time && currentTime < word.endTime;
     return (
       <span
         key={`${lineIdx}-${word.idx}`}
@@ -1803,78 +1705,6 @@ export default function App() {
                         {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                       </button>
                     </div>
-
-                    <div className="karaoke-volume-row">
-                      <button
-                        className="karaoke-volume-mute"
-                        onClick={toggleMute}
-                        title={volume === 0 ? 'Unmute' : 'Mute'}
-                      >
-                        {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
-                      </button>
-
-                      <button
-                        className="karaoke-volume-step"
-                        onClick={() => nudgeVolume(-0.1)}
-                        title="Volume down"
-                      >
-                        −
-                      </button>
-
-                      <span className="karaoke-volume-label">VOL</span>
-
-                      <input
-                        className="karaoke-volume-slider"
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.01}
-                        value={volume}
-                        onChange={e => setVolume(Number(e.target.value))}
-                        style={{
-                          background: `linear-gradient(to right, #3b82f6 0%, #3b82f6 ${volume * 100}%, rgba(255,255,255,0.28) ${volume * 100}%, rgba(255,255,255,0.28) 100%)`
-                        }}
-                      />
-
-                      <button
-                        className="karaoke-volume-step"
-                        onClick={() => nudgeVolume(0.1)}
-                        title="Volume up"
-                      >
-                        +
-                      </button>
-
-                      <span className="karaoke-volume-value">{Math.round(volume * 100)}%</span>
-
-                      <button
-                        className="karaoke-volume-reset"
-                        onClick={resetVolume}
-                        title="Reset volume to 80%"
-                      >
-                        RESET
-                      </button>
-                    </div>
-
-                    <div className="karaoke-sync-bar">
-                      <span>
-                        SYNC {syncOffset > 0 ? `+${syncOffset.toFixed(1)}s` : `${syncOffset.toFixed(1)}s`}
-                      </span>
-                      <button
-                        className="secondary-btn"
-                        onClick={() => setSyncOffset(v => +(v - 0.5).toFixed(1))}
-                      >
-                        -0.5s
-                      </button>
-                      <button className="secondary-btn" onClick={() => setSyncOffset(0)}>
-                        RESET
-                      </button>
-                      <button
-                        className="secondary-btn"
-                        onClick={() => setSyncOffset(v => +(v + 0.5).toFixed(1))}
-                      >
-                        +0.5s
-                      </button>
-                    </div>
                   </div>
                 </div>
               )}
@@ -1897,7 +1727,7 @@ export default function App() {
               <div className="control-grid">
                 <Control label="TEMPO" value="100%" detail="0.5× – 2.0×"/>
                 <Control label="KEY / TRANSPOSE" value="0 semitones" detail="-12 to +12"/>
-                <Control label="MASTER VOLUME" value={`${Math.round(volume * 100)}%`} detail="0 – 100%"/>
+                <Control label="MASTER VOLUME" value="100%" detail="System volume"/>
                 <Control label="SOUNDFONT" value={activeSoundfont.name} detail="Selected in Settings"/>
               </div>
               <div className="notice">
