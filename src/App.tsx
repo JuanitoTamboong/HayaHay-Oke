@@ -11,7 +11,7 @@ import { db } from './services/libraryDb';
 import { importMidiFiles } from './services/importSongs';
 import { checkFluidSynth } from './services/fluidSynth';
 import { formatDuration } from './services/midiService';
-import type { LyricLine, Song } from './types/music';
+import type { Song } from './types/music';
 
 type Page = 'Home' | 'My Songs' | 'Karaoke' | 'MIDI Studio' | 'Backgrounds' | 'Settings';
 
@@ -26,6 +26,13 @@ type BackgroundItem = {
   url: string;
   type: 'image' | 'video';
   name: string;
+};
+
+type SoundFontOption = {
+  id: string;
+  name: string;
+  url: string;
+  description?: string;
 };
 
 type TimedWord = {
@@ -52,25 +59,138 @@ const nav = [
 
 const BG_STORAGE_KEY = 'hayahay_bgs_v1';
 const BG_SHUFFLE_KEY = 'hayahay_bg_shuffle';
+const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
+const SF_CUSTOM_URL_KEY = 'hayahay_sf_custom_url_v1';
+const SF_CUSTOM_NAME_KEY = 'hayahay_sf_custom_name_v1';
 
-function buildWordsFromSyllables(
+const SOUNDFONT_OPTIONS: SoundFontOption[] = [
+  {
+    id: 'default',
+    name: 'Default SoundFont (default.sf2)',
+    url: '/soundfonts/default.sf2',
+    description: 'Built-in General MIDI SoundFont'
+  },
+  {
+    id: 'fluidr3',
+    name: 'FluidR3_GM.sf2',
+    url: '/soundfonts/FluidR3_GM.sf2',
+    description: 'High quality GM SoundFont'
+  },
+  {
+    id: 'timgm6mb',
+    name: 'TimGM6mb.sf2',
+    url: '/soundfonts/TimGM6mb.sf2',
+    description: 'Lightweight 6MB GM SoundFont'
+  },
+  {
+    id: 'generaluser',
+    name: 'GeneralUser GS.sf2',
+    url: '/soundfonts/GeneralUserGS.sf2',
+    description: 'Balanced GM SoundFont'
+  }
+];
+
+/* ============================================================
+   LYRICS BUILDER — ANTI-PUTOL / SMART WORD MERGING
+   ============================================================ */
+
+const SHORT_PARTICLES = new Set([
+  'a', 'i', 'o', 'u', 'e', 'ka', 'ko', 'mo', 'na', 'pa', 'ba', 'ta',
+  'ni', 'si', 'la', 'ng', 'mg', 'mga', 'ang', 'ay', 'at', 'sa', 'ya',
+  'r', 'y', 'n', 'g', 'k', 'p', 't', 's', 'm', 'b', 'd', 'l', 'h', 'w'
+]);
+
+function normalizeText(raw: string): string {
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\/\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Merge syllable stream into clean words.
+ * - joins fragments that are < 0.35s apart
+ * - joins 1-2 letter particles to the next/previous word
+ * - preserves each merged word's start time for karaoke fill
+ */
+function mergeSyllablesToWords(
   syllables: { text: string; time: number }[],
   lineStart: number,
   lineEnd: number
 ): TimedWord[] {
   if (!syllables.length) return [];
+
+  // Clean & filter
+  const clean = syllables
+    .map(s => ({ text: normalizeText(s.text), time: Math.max(lineStart, s.time) }))
+    .filter(s => s.text.length > 0);
+
+  if (!clean.length) return [];
+
+  // Step 1: Merge ultra-close fragments (gap < 0.35s) or 1-char fragments
+  const merged: { text: string; time: number }[] = [];
+  for (let i = 0; i < clean.length; i++) {
+    const cur = clean[i];
+    const prev = merged[merged.length - 1];
+    const gap = prev ? cur.time - prev.time : 999;
+
+    const isTiny = cur.text.length <= 2;
+    const isVeryClose = prev && gap < 0.35;
+
+    // Join tiny particles/fragments to previous word if very close
+    if (prev && (isVeryClose || (isTiny && SHORT_PARTICLES.has(cur.text.toLowerCase())))) {
+      prev.text = `${prev.text}${cur.text}`.replace(/\s+/g, ' ').trim();
+      continue;
+    }
+
+    merged.push({ ...cur });
+  }
+
+  // Step 2: If a word is a single consonant fragment glued to previous (e.g. "bag"+"y"+"o")
+  const finalWords: { text: string; time: number }[] = [];
+  for (let i = 0; i < merged.length; i++) {
+    const cur = merged[i];
+    const prev = finalWords[finalWords.length - 1];
+    const next = merged[i + 1];
+    const gapNext = next ? next.time - cur.time : 999;
+
+    // If current is 1 char and next exists within 0.6s → merge with next
+    if (cur.text.length === 1 && next && gapNext < 0.6) {
+      next.text = `${cur.text}${next.text}`;
+      next.time = Math.min(cur.time, next.time);
+      continue;
+    }
+
+    // If previous ends with single consonant and current starts with vowel → merge
+    if (
+      prev &&
+      cur.time - prev.time < 0.55 &&
+      /[bcdfghjklmnpqrstvwxyz]$/i.test(prev.text) &&
+      /^[aeiou]/i.test(cur.text)
+    ) {
+      prev.text = `${prev.text}${cur.text}`;
+      continue;
+    }
+
+    finalWords.push({ ...cur });
+  }
+
+  // Step 3: Assign endTime
   const words: TimedWord[] = [];
-  for (let i = 0; i < syllables.length; i++) {
-    const cur = syllables[i];
-    const nextTime = syllables[i + 1]?.time;
+  for (let i = 0; i < finalWords.length; i++) {
+    const cur = finalWords[i];
+    const nextTime = finalWords[i + 1]?.time;
     const wStart = Math.max(lineStart, cur.time);
     const wEnd =
       nextTime !== undefined && nextTime > wStart
         ? Math.min(lineEnd, nextTime)
-        : Math.max(wStart + 0.12, lineEnd);
-    const clean = cur.text.replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
-    if (clean) words.push({ text: clean, time: wStart, endTime: wEnd });
+        : Math.max(wStart + 0.18, lineEnd);
+
+    const text = cur.text.replace(/\s+/g, ' ').trim();
+    if (text) words.push({ text, time: wStart, endTime: wEnd });
   }
+
   return words;
 }
 
@@ -79,20 +199,21 @@ function buildTimedLinesFromRaw(
   songDuration = 0
 ): TimedLine[] {
   const sorted = [...rawEvents]
-    .map(ev => ({ time: Math.max(0, ev.time), text: ev.text }))
-    .filter(ev => ev.text && ev.text.trim().length > 0)
+    .map(ev => ({ time: Math.max(0, ev.time), text: normalizeText(ev.text) }))
+    .filter(ev => ev.text.length > 0)
     .sort((a, b) => a.time - b.time);
 
   if (!sorted.length) return [];
 
   const avgLen =
-    sorted.reduce((sum, e) => sum + e.text.trim().length, 0) / sorted.length;
+    sorted.reduce((sum, e) => sum + e.text.length, 0) / sorted.length;
   const isSyllableStream = sorted.length > 35 || avgLen <= 4.5;
   const slashEvents = sorted.reduce(
     (n, e) => n + (e.text.match(/\//g)?.length || 0),
     0
   );
 
+  // Single long blob case
   if (sorted.length === 1 && sorted[0].text.length > 50) {
     const parts = sorted[0].text
       .split(/[\/\\]+|\s{2,}/)
@@ -131,6 +252,7 @@ function buildTimedLinesFromRaw(
     });
   }
 
+  // Slash-delimited lines
   if (!isSyllableStream && slashEvents > 0) {
     const firstTime = sorted[0].time;
     const lastTime = sorted[sorted.length - 1].time;
@@ -176,6 +298,7 @@ function buildTimedLinesFromRaw(
     });
   }
 
+  // Syllable stream → merge into clean words, group into lines
   if (isSyllableStream) {
     const groups: { syllables: { text: string; time: number }[] }[] = [];
     let current: { text: string; time: number }[] = [];
@@ -206,7 +329,7 @@ function buildTimedLinesFromRaw(
       const gap = nextTime !== undefined ? nextTime - ev.time : 99;
       const longGap = gap > 0.9;
 
-      if (hasBreak || longGap || current.length >= 12) {
+      if (hasBreak || longGap || current.length >= 14) {
         pushGroup();
       }
     }
@@ -216,6 +339,7 @@ function buildTimedLinesFromRaw(
     for (let g = 0; g < groups.length; g++) {
       const syls = groups[g].syllables;
       if (!syls.length) continue;
+
       const lineStart = syls[0].time;
       const nextGroupStart = groups[g + 1]?.syllables[0]?.time;
       const lastSyl = syls[syls.length - 1];
@@ -227,17 +351,22 @@ function buildTimedLinesFromRaw(
               songDuration && songDuration > lastSyl.time ? songDuration : lastSyl.time + 2.5
             );
 
-      const joined = syls.map(s => s.text).join(' ').replace(/\s+/g, ' ').trim();
+      // ✅ KEY FIX: merge syllables into clean words
+      const words = mergeSyllablesToWords(syls, lineStart, lineEnd);
+      if (!words.length) continue;
+
+      const joined = words.map(w => w.text).join(' ').replace(/\s+/g, ' ').trim();
       if (!joined) continue;
-      const words = buildWordsFromSyllables(syls, lineStart, lineEnd);
+
       lines.push({ time: lineStart, endTime: lineEnd, text: joined, words });
     }
     return lines;
   }
 
+  // Normal event stream (one line per event)
   return sorted
     .map((ev, i) => {
-      const text = ev.text.replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const text = normalizeText(ev.text);
       if (!text) return null;
       const nextTime = sorted[i + 1]?.time;
       const endTime =
@@ -288,6 +417,13 @@ export default function App() {
   const [shuffleBg, setShuffleBg] = useState<boolean>(true);
   const [activeBgIndex, setActiveBgIndex] = useState<number>(0);
 
+  // SoundFont selection state
+  const [soundfonts, setSoundfonts] = useState<SoundFontOption[]>(SOUNDFONT_OPTIONS);
+  const [selectedSoundfontId, setSelectedSoundfontId] = useState<string>('default');
+  const [customSoundfontUrl, setCustomSoundfontUrl] = useState<string | null>(null);
+  const [customSoundfontName, setCustomSoundfontName] = useState<string>('');
+  const [soundfontError, setSoundfontError] = useState<string | null>(null);
+
   const synthRef = useRef<WorkletSynthesizer | null>(null);
   const seqRef = useRef<Sequencer | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -295,6 +431,7 @@ export default function App() {
   const loadedSongIdRef = useRef<string | null>(null);
   const importLockRef = useRef(false);
   const beepCtxRef = useRef<AudioContext | null>(null);
+  const loadedSoundfontIdRef = useRef<string | null>(null);
 
   async function refreshSongs() {
     try {
@@ -369,6 +506,63 @@ export default function App() {
     }
   }
 
+  function getActiveSoundfont(): SoundFontOption {
+    if (selectedSoundfontId === 'custom' && customSoundfontUrl) {
+      return {
+        id: 'custom',
+        name: customSoundfontName || 'Custom SoundFont',
+        url: customSoundfontUrl
+      };
+    }
+    return (
+      soundfonts.find(sf => sf.id === selectedSoundfontId) ||
+      SOUNDFONT_OPTIONS[0]
+    );
+  }
+
+  function handleSelectSoundfont(id: string) {
+    setSoundfontError(null);
+    setSelectedSoundfontId(id);
+    loadedSoundfontIdRef.current = null;
+    try {
+      localStorage.setItem(SF_STORAGE_KEY, id);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleUploadSoundfont(file: File | null) {
+    if (!file) return;
+    if (!/\.sf2$/i.test(file.name)) {
+      alert('Please choose a .sf2 SoundFont file.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      const customOpt: SoundFontOption = {
+        id: 'custom',
+        name: file.name,
+        url: dataUrl,
+        description: 'Uploaded custom SoundFont'
+      };
+      setSoundfonts(prev => [...prev.filter(sf => sf.id !== 'custom'), customOpt]);
+      setCustomSoundfontUrl(dataUrl);
+      setCustomSoundfontName(file.name);
+      try {
+        localStorage.setItem(SF_CUSTOM_URL_KEY, dataUrl);
+        localStorage.setItem(SF_CUSTOM_NAME_KEY, file.name);
+      } catch {
+        // ignore quota
+      }
+      handleSelectSoundfont('custom');
+    };
+    reader.onerror = () => {
+      setSoundfontError('Failed to read the .sf2 file.');
+    };
+    reader.readAsDataURL(file);
+  }
+
   useEffect(() => {
     void refreshSongs();
     void checkFluidSynth().then(setEngineStatus);
@@ -381,6 +575,30 @@ export default function App() {
       }
       const shuffle = localStorage.getItem(BG_SHUFFLE_KEY);
       if (shuffle !== null) setShuffleBg(shuffle === '1');
+
+      const savedSf = localStorage.getItem(SF_STORAGE_KEY);
+      const savedCustomUrl = localStorage.getItem(SF_CUSTOM_URL_KEY);
+      const savedCustomName = localStorage.getItem(SF_CUSTOM_NAME_KEY);
+
+      if (savedCustomUrl && savedCustomName) {
+        const customOpt: SoundFontOption = {
+          id: 'custom',
+          name: savedCustomName,
+          url: savedCustomUrl,
+          description: 'Uploaded custom SoundFont'
+        };
+        setSoundfonts(prev => [...prev.filter(sf => sf.id !== 'custom'), customOpt]);
+        setCustomSoundfontUrl(savedCustomUrl);
+        setCustomSoundfontName(savedCustomName);
+      }
+
+      if (savedSf && savedSf !== 'custom') {
+        setSelectedSoundfontId(savedSf);
+      } else if (savedSf === 'custom' && savedCustomUrl) {
+        setSelectedSoundfontId('custom');
+      } else if (savedSf === 'custom') {
+        setSelectedSoundfontId('default');
+      }
     } catch {
       // ignore corrupt storage
     }
@@ -624,13 +842,64 @@ export default function App() {
     }, 1000);
   }
 
+  async function fetchSoundfontBuffer(activeSf: SoundFontOption): Promise<ArrayBuffer> {
+    let sfBuf: ArrayBuffer | null = null;
+
+    if (activeSf.url.startsWith('data:')) {
+      const res = await fetch(activeSf.url);
+      sfBuf = await res.arrayBuffer();
+    } else {
+      const sfRes = await fetch(activeSf.url);
+      if (sfRes.ok) {
+        sfBuf = await sfRes.arrayBuffer();
+      } else if (activeSf.id !== 'default') {
+        throw new Error(
+          `SoundFont "${activeSf.name}" not found at ${activeSf.url}. Place the .sf2 file in public/soundfonts/ or pick another SoundFont.`
+        );
+      }
+    }
+
+    if (!sfBuf || sfBuf.byteLength < 10000) {
+      const fallbackRes = await fetch('/soundfonts/default.sf2');
+      if (!fallbackRes.ok) {
+        throw new Error(`Default SoundFont fetch failed: ${fallbackRes.status}`);
+      }
+      sfBuf = await fallbackRes.arrayBuffer();
+    }
+
+    if (sfBuf.byteLength < 10000) {
+      throw new Error(`SoundFont invalid/corrupt (size=${sfBuf.byteLength})`);
+    }
+
+    return sfBuf;
+  }
+
   async function ensureSynth() {
-    if (synthRef.current && seqRef.current) {
+    const activeSf = getActiveSoundfont();
+    const sfChanged = loadedSoundfontIdRef.current !== activeSf.id;
+
+    if (synthRef.current && seqRef.current && !sfChanged) {
       return { synth: synthRef.current, seq: seqRef.current };
     }
 
     setIsLoadingAudio(true);
     try {
+      if (synthRef.current && sfChanged) {
+        const sfBuf = await fetchSoundfontBuffer(activeSf);
+        await synthRef.current.soundBankManager.addSoundBank(sfBuf, 'default');
+        loadedSoundfontIdRef.current = activeSf.id;
+        setSoundfontError(null);
+        return { synth: synthRef.current, seq: seqRef.current! };
+      }
+
+      if (audioCtxRef.current) {
+        try {
+          await audioCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+
       const ctx = new AudioContext();
       audioCtxRef.current = ctx;
 
@@ -639,15 +908,10 @@ export default function App() {
       const synth = new WorkletSynthesizer(ctx);
       await synth.isReady;
 
-      const sfRes = await fetch('/soundfonts/default.sf2');
-      if (!sfRes.ok) {
-        throw new Error(`SoundFont fetch failed: ${sfRes.status}`);
-      }
-      const sfBuf = await sfRes.arrayBuffer();
-      if (sfBuf.byteLength < 10000) {
-        throw new Error(`SoundFont invalid/corrupt (size=${sfBuf.byteLength})`);
-      }
+      const sfBuf = await fetchSoundfontBuffer(activeSf);
       await synth.soundBankManager.addSoundBank(sfBuf, 'default');
+      loadedSoundfontIdRef.current = activeSf.id;
+      setSoundfontError(null);
 
       synth.connect(ctx.destination);
       const seq = new Sequencer(synth);
@@ -687,6 +951,7 @@ export default function App() {
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
       console.error(err);
+      setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
     }
   }
 
@@ -736,6 +1001,7 @@ export default function App() {
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
       console.error(err);
+      setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
     }
   }
 
@@ -852,6 +1118,7 @@ export default function App() {
   );
 
   const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
+  const activeSoundfont = getActiveSoundfont();
 
   return (
     <div className="app-shell">
@@ -1087,8 +1354,6 @@ export default function App() {
                 </div>
               ) : (
                 <div className="karaoke-video-stage">
-                  <div className="karaoke-stage-glow" />
-
                   {currentBg && currentBg.type === 'image' && (
                     <div
                       key={currentBg.id}
@@ -1108,32 +1373,29 @@ export default function App() {
                     />
                   )}
 
+                  <div className="karaoke-vignette" />
+
                   <div className="karaoke-stage-top">
-                    <div>
+                    <div className="karaoke-title-wrap">
                       <div className="eyebrow">NOW PLAYING</div>
                       <h2>{playingSong.title}</h2>
                       <p>{playingSong.artist}</p>
                     </div>
                     <div className="karaoke-top-right">
-                      {timedLines.length > 0 && activeLyricIndex >= 0 && (
-                        <span className="karaoke-line-badge">
-                          LINE {activeLyricIndex + 1} / {timedLines.length}
+                      <div className="karaoke-counter-badge" title="Current line : Total lines">
+                        <span className="counter-cur">
+                          {timedLines.length > 0 && activeLyricIndex >= 0 ? activeLyricIndex + 1 : 0}
                         </span>
-                      )}
+                        <span className="counter-sep"> : </span>
+                        <span className="counter-total">{timedLines.length}</span>
+                      </div>
                       <button
-                        className="text-btn"
+                        className="text-btn karaoke-close-btn"
                         onClick={() => { stopPlayback(); setPlayingSong(null); }}
                       >
                         CLOSE ✕
                       </button>
                     </div>
-                  </div>
-
-                  <div className="karaoke-song-progress">
-                    <div
-                      className="karaoke-song-progress-fill"
-                      style={{ width: `${songPercent}%` }}
-                    />
                   </div>
 
                   {countdown !== null && (
@@ -1147,7 +1409,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="karaoke-lyrics-box">
+                  <div className="karaoke-lyrics-center">
                     {countdown !== null ? (
                       <div className="karaoke-wait-state">
                         <div className="karaoke-wait-dots">
@@ -1159,37 +1421,40 @@ export default function App() {
                         <div className="karaoke-wait-sub">Get ready to sing</div>
                       </div>
                     ) : activeLine ? (
-                      <>
+                      <div className="karaoke-lines-stack">
                         {activeLyricIndex > 0 && (
-                          <div className="karaoke-line prev">
+                          <div className="karaoke-tv-line tv-prev-line">
                             {timedLines[activeLyricIndex - 1].text}
                           </div>
                         )}
 
-                        <div className="karaoke-line current karaoke-words-wrap">
-                          {activeLine.words.map((word, wIdx) => {
-                            const isActive = syncTime >= word.time;
-                            const isCurrentWord =
-                              syncTime >= word.time && syncTime < word.endTime;
-                            return (
-                              <span
-                                key={`${activeLyricIndex}-${wIdx}`}
-                                className={`karaoke-word ${isActive ? 'word-sung' : 'word-pending'} ${
-                                  isCurrentWord ? 'word-active' : ''
-                                }`}
-                              >
-                                {word.text}{' '}
-                              </span>
-                            );
-                          })}
+                        <div className="karaoke-tv-line tv-current-line">
+                          {activeLine.words.length > 0 ? (
+                            activeLine.words.map((word, wIdx) => {
+                              const sung = syncTime >= word.time;
+                              const active = syncTime >= word.time && syncTime < word.endTime;
+                              return (
+                                <span
+                                  key={`${activeLyricIndex}-${wIdx}`}
+                                  className={`tv-word ${sung ? 'tv-word-sung' : 'tv-word-pending'} ${
+                                    active ? 'tv-word-active' : ''
+                                  }`}
+                                >
+                                  {word.text}{' '}
+                                </span>
+                              );
+                            })
+                          ) : (
+                            <span className="tv-word tv-word-sung">{activeLine.text}</span>
+                          )}
                         </div>
 
                         {activeLyricIndex + 1 < timedLines.length && (
-                          <div className="karaoke-line next">
+                          <div className="karaoke-tv-line tv-next-line">
                             {timedLines[activeLyricIndex + 1].text}
                           </div>
                         )}
-                      </>
+                      </div>
                     ) : timedLines.length === 0 && currentTime === 0 ? (
                       <div className="karaoke-wait-state">
                         <div className="karaoke-wait-dots">
@@ -1211,63 +1476,97 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="karaoke-stage-controls">
-                    <button
-                      className="primary-btn"
-                      onClick={playPause}
-                      disabled={isLoadingAudio || countdown !== null}
-                    >
-                      {isLoadingAudio || countdown !== null
-                        ? <Loader2 size={18} className="spin"/>
-                        : isPlaying ? <Pause size={18}/> : <Play size={18}/>}
-                      {countdown !== null
-                        ? 'STARTING…'
-                        : isLoadingAudio
-                        ? 'LOADING…'
-                        : isPlaying
-                        ? 'PAUSE'
-                        : 'PLAY'}
-                    </button>
-                    <button className="secondary-btn" onClick={stopPlayback}>
-                      <Square size={16}/> STOP
-                    </button>
-
-                    {backgrounds.length > 1 && (
+                  <div className="karaoke-player-bottom">
+                    <div className="karaoke-progress-row">
                       <button
-                        className={`secondary-btn ${shuffleBg ? 'active-toggle' : ''}`}
-                        onClick={toggleShuffle}
-                        title="Toggle background shuffle"
+                        className="karaoke-play-btn"
+                        onClick={playPause}
+                        disabled={isLoadingAudio || countdown !== null}
+                        title={isPlaying ? 'Pause' : 'Play'}
                       >
-                        <WandSparkles size={14}/> SHUFFLE {shuffleBg ? 'ON' : 'OFF'}
+                        {isLoadingAudio || countdown !== null ? (
+                          <Loader2 size={18} className="spin" />
+                        ) : isPlaying ? (
+                          <Pause size={18} />
+                        ) : (
+                          <Play size={18} />
+                        )}
                       </button>
-                    )}
 
-                    <div className="karaoke-progress-wrap">
+                      <button className="karaoke-stop-btn" onClick={stopPlayback} title="Stop">
+                        <Square size={14} />
+                      </button>
+
+                      <span className="karaoke-time">
+                        {formatDuration(currentTime)}
+                      </span>
+
                       <input
+                        className="karaoke-seek-bar"
                         type="range"
                         min={0}
                         max={playerDuration || playingSong.durationSeconds || 1}
                         step={0.1}
-                        value={Math.min(Math.max(0, currentTime), playerDuration || playingSong.durationSeconds || 1)}
+                        value={Math.min(
+                          Math.max(0, currentTime),
+                          playerDuration || playingSong.durationSeconds || 1
+                        )}
                         onChange={e => {
                           const val = Number(e.target.value);
                           setCurrentTime(val);
-                          if (seqRef.current) {
-                            seqRef.current.currentTime = val;
-                          }
+                          if (seqRef.current) seqRef.current.currentTime = val;
+                        }}
+                        style={{
+                          background: `linear-gradient(to right, #3b82f6 0%, #3b82f6 ${songPercent}%, rgba(255,255,255,0.28) ${songPercent}%, rgba(255,255,255,0.28) 100%)`
                         }}
                       />
-                      <span className="karaoke-time">
-                        {formatDuration(currentTime)} / {formatDuration(playerDuration || playingSong.durationSeconds)}
-                      </span>
-                    </div>
-                  </div>
 
-                  <div className="karaoke-sync-bar">
-                    <span>SYNC {syncOffset > 0 ? `+${syncOffset.toFixed(1)}s` : `${syncOffset.toFixed(1)}s`}</span>
-                    <button className="secondary-btn" onClick={() => setSyncOffset(v => +(v - 0.5).toFixed(1))}>-0.5s</button>
-                    <button className="secondary-btn" onClick={() => setSyncOffset(0)}>RESET</button>
-                    <button className="secondary-btn" onClick={() => setSyncOffset(v => +(v + 0.5).toFixed(1))}>+0.5s</button>
+                      <span className="karaoke-time">
+                        {formatDuration(playerDuration || playingSong.durationSeconds)}
+                      </span>
+
+                      {backgrounds.length > 1 && (
+                        <button
+                          className={`karaoke-mini-toggle ${shuffleBg ? 'active' : ''}`}
+                          onClick={toggleShuffle}
+                          title="Toggle background shuffle"
+                        >
+                          <WandSparkles size={14} />
+                        </button>
+                      )}
+
+                      <button
+                        className="karaoke-mini-toggle"
+                        onClick={() => {
+                          const el = document.querySelector('.karaoke-video-stage');
+                          if (el?.requestFullscreen) void el.requestFullscreen();
+                        }}
+                        title="Fullscreen"
+                      >
+                        <Tv2 size={15} />
+                      </button>
+                    </div>
+
+                    <div className="karaoke-sync-bar">
+                      <span>
+                        SYNC {syncOffset > 0 ? `+${syncOffset.toFixed(1)}s` : `${syncOffset.toFixed(1)}s`}
+                      </span>
+                      <button
+                        className="secondary-btn"
+                        onClick={() => setSyncOffset(v => +(v - 0.5).toFixed(1))}
+                      >
+                        -0.5s
+                      </button>
+                      <button className="secondary-btn" onClick={() => setSyncOffset(0)}>
+                        RESET
+                      </button>
+                      <button
+                        className="secondary-btn"
+                        onClick={() => setSyncOffset(v => +(v + 0.5).toFixed(1))}
+                      >
+                        +0.5s
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1291,7 +1590,7 @@ export default function App() {
                 <Control label="TEMPO" value="100%" detail="0.5× – 2.0×"/>
                 <Control label="KEY / TRANSPOSE" value="0 semitones" detail="-12 to +12"/>
                 <Control label="MASTER VOLUME" value="80%" detail="0 – 100%"/>
-                <Control label="SOUNDFONT" value="Loaded" detail="GeneralUser GS (.sf2)"/>
+                <Control label="SOUNDFONT" value={activeSoundfont.name} detail="Selected in Settings"/>
               </div>
               <div className="notice">
                 These controls are the planned interface. They become active after the native FluidSynth plugin and a compatible SoundFont are installed.
@@ -1365,6 +1664,7 @@ export default function App() {
             <div className="studio-panel">
               <div className="eyebrow">APPLICATION PREFERENCES</div>
               <h1>System <em>Settings</em></h1>
+
               <div className="engine-card">
                 <div className="engine-icon"><Disc3/></div>
                 <div>
@@ -1373,6 +1673,72 @@ export default function App() {
                 </div>
                 <span className="status-tag good">ENABLED</span>
               </div>
+
+              <div className="settings-section">
+                <div className="settings-section-head">
+                  <div>
+                    <div className="eyebrow">MIDI SYNTHESIZER</div>
+                    <h2>SoundFont</h2>
+                    <p className="muted">
+                      Choose which SoundFont (.sf2) the Karaoke synthesizer uses. You can pick a file from{' '}
+                      <code>public/soundfonts/</code> or upload your own.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="sf-grid">
+                  {soundfonts.map(sf => {
+                    const isSelected = selectedSoundfontId === sf.id;
+                    return (
+                      <button
+                        type="button"
+                        key={sf.id}
+                        className={`sf-card ${isSelected ? 'sf-card-active' : ''}`}
+                        onClick={() => handleSelectSoundfont(sf.id)}
+                      >
+                        <div className="sf-card-icon"><AudioLines size={18}/></div>
+                        <div className="sf-card-info">
+                          <strong>{sf.name}</strong>
+                          <small>{sf.description || sf.url}</small>
+                        </div>
+                        {isSelected && (
+                          <span className="sf-active-badge">
+                            <CheckCircle2 size={13}/> ACTIVE
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="sf-upload-row">
+                  <label className="primary-btn upload-btn">
+                    <Upload size={17}/> UPLOAD CUSTOM .SF2
+                    <input
+                      type="file"
+                      accept=".sf2,audio/soundfont"
+                      onChange={e => {
+                        const file = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        handleUploadSoundfont(file);
+                      }}
+                    />
+                  </label>
+                  <span className="muted">
+                    Current: <strong>{activeSoundfont.name}</strong>
+                  </span>
+                </div>
+
+                {soundfontError && (
+                  <div
+                    className="notice"
+                    style={{ borderColor: 'rgba(255, 120, 120, 0.45)', color: '#ffb3b3' }}
+                  >
+                    {soundfontError}
+                  </div>
+                )}
+              </div>
+
               <div className="notice">
                 Keep original music files backed up. Clearing app data or uninstalling the Android app can remove files stored in its private app directory.
               </div>
