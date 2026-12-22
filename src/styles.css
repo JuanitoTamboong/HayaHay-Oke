@@ -49,7 +49,6 @@ button { cursor: pointer; }
   padding: 0 9px 42px;
 }
 
-/* Wide logo mode (full HayaHay logo, not cropped) */
 .brand-only-logo {
   padding: 0 9px 36px;
 }
@@ -783,7 +782,6 @@ button { cursor: pointer; }
   animation: stageBreath 6s ease-in-out infinite;
 }
 
-/* User-uploaded background image or video */
 .karaoke-bg-media,
 .karaoke-bg-media-video {
   position: absolute;
@@ -800,7 +798,6 @@ button { cursor: pointer; }
   background-position: center;
 }
 
-/* Smooth crossfade when background changes during shuffle */
 @keyframes bgFadeIn {
   from { opacity: 0; }
   to { opacity: 0.45; }
@@ -1190,7 +1187,9 @@ button { cursor: pointer; }
     flex-direction: row;
     align-items: center;
   }
+
   .brand, .nav-label, .sidebar-bottom { display: none; }
+
   .sidebar nav {
     display: flex;
     width: 100%;
@@ -1198,6 +1197,7 @@ button { cursor: pointer; }
     align-items: center;
     gap: 2px;
   }
+
   .nav-item {
     display: grid;
     justify-items: center;
@@ -1220,17 +1220,70 @@ button { cursor: pointer; }
 
   .main { padding-bottom: 78px; }
 
-  .topbar { height: 55px; padding: 0 4%; }
+  .topbar {
+    height: 58px;
+    padding: 0 4%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Mobile logo in topbar (replaces breadcrumb text) */
+  .topbar .breadcrumb {
+    display: flex;
+    align-items: center;
+    font-size: 0;
+    letter-spacing: 0;
+  }
+  .topbar .breadcrumb::before {
+    content: "";
+    display: block;
+    width: 92px;
+    height: 28px;
+    background: url('/images/HayaHay-logo.png') no-repeat left center / contain;
+  }
+  .topbar .breadcrumb span {
+    display: none;
+  }
+
   .device-label { display: none; }
-  .content { padding-top: 20px; }
-  .hero { padding: 28px 23px; min-height: 300px; }
-  .hero h1 { font-size: 47px; }
-  .hero-art { right: -30%; opacity: .25; }
-  .hero-copy { max-width: 100%; }
-  .section-heading { margin-top: 27px; }
-  .stats-grid { gap: 8px; }
-  .stat-card { padding: 13px; }
+  .content { padding-top: 16px; padding-bottom: 28px; }
+
+  /* HERO MOBILE FIX */
+  .hero {
+    padding: 26px 20px;
+    min-height: 330px;
+    align-items: flex-start;
+  }
+  .hero-copy {
+    max-width: 100%;
+    position: relative;
+    z-index: 3;
+  }
+  .hero h1 { font-size: 44px; line-height: 1; }
+  .hero p { font-size: 12px; max-width: 100%; margin-bottom: 18px; }
+
+  .hero-art {
+    right: -12%;
+    width: 60%;
+    opacity: .55;
+    align-items: center;
+    pointer-events: none;
+  }
+  .hero-disc { width: 140px; height: 140px; }
+  .hero-disc svg { width: 48px; height: 48px; }
+  .orb-one { width: 160px; height: 160px; }
+  .orb-two { width: 210px; height: 210px; }
+  .sound-bars { height: 38px; gap: 4px; bottom: 24px; }
+  .sound-bars i { width: 3px; }
+
+  .section-heading { margin-top: 26px; }
+  .section-heading h2 { font-size: 17px; }
+  .stats-grid { gap: 10px; }
+  .stat-card { padding: 14px 13px; }
   .stat-card strong { font-size: 22px; }
+  .stat-card small { font-size: 8px; }
+
   .page-heading { display: block; }
   .upload-btn { margin-top: 18px; }
   .control-grid, .theme-grid { grid-template-columns: 1fr; }
