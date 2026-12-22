@@ -1226,13 +1226,14 @@ export default function App() {
   const nextReservedSong = queue[0] || null;
 
   function renderWordSpan(word: TimedWord & { idx: number }, lineIdx: number) {
-    const sung = currentTime >= word.time;
-    const active = currentTime >= word.time && currentTime < word.endTime;
+    const isSung = currentTime >= word.endTime;
+    const isActive = currentTime >= word.time && currentTime < word.endTime;
+
     return (
       <span
         key={`${lineIdx}-${word.idx}`}
-        className={`tv-word ${sung ? 'tv-word-sung' : 'tv-word-pending'} ${
-          active ? 'tv-word-active' : ''
+        className={`tv-word ${
+          isActive ? 'tv-word-active' : isSung ? 'tv-word-sung' : 'tv-word-pending'
         }`}
       >
         {word.text}
@@ -1534,6 +1535,7 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* CLEAN 2-LINE LYRICS WITH WORD INDICATOR */}
                   <div className="karaoke-lyrics-center">
                     {countdown !== null ? (
                       <div className="karaoke-wait-state">
@@ -1546,29 +1548,15 @@ export default function App() {
                         <div className="karaoke-wait-sub">Get ready to sing</div>
                       </div>
                     ) : activeLine ? (
-                      <div className="karaoke-lines-stack">
-                        {activeLyricIndex > 0 && (
-                          <div className="karaoke-tv-line tv-prev-line">
-                            {timedLines[activeLyricIndex - 1].text}
-                          </div>
-                        )}
-
-                        <div className="karaoke-tv-current-block">
-                          <div className="karaoke-tv-line tv-current-line">
-                            {activeLineRows.row1.length > 0
-                              ? activeLineRows.row1.map(w => renderWordSpan(w, activeLyricIndex))
-                              : activeLine.text}
-                          </div>
-                          {activeLineRows.row2.length > 0 && (
-                            <div className="karaoke-tv-line tv-current-line tv-current-line-2">
-                              {activeLineRows.row2.map(w => renderWordSpan(w, activeLyricIndex))}
-                            </div>
-                          )}
+                      <div className="karaoke-clean-lyrics">
+                        <div className="karaoke-tv-line tv-current-line karaoke-clean-line-1">
+                          {activeLineRows.row1.length > 0
+                            ? activeLineRows.row1.map(w => renderWordSpan(w, activeLyricIndex))
+                            : activeLine.text}
                         </div>
-
-                        {activeLyricIndex + 1 < timedLines.length && (
-                          <div className="karaoke-tv-line tv-next-line">
-                            {timedLines[activeLyricIndex + 1].text}
+                        {activeLineRows.row2.length > 0 && (
+                          <div className="karaoke-tv-line tv-current-line karaoke-clean-line-2">
+                            {activeLineRows.row2.map(w => renderWordSpan(w, activeLyricIndex))}
                           </div>
                         )}
                       </div>
