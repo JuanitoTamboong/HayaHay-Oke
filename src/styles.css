@@ -786,9 +786,81 @@ button { cursor: pointer; }
   text-shadow: 0 2px 6px #000; max-width: 38ch;
 }
 
+/* Next line preview inside waiting / interlude */
+.karaoke-wait-next {
+  margin-top: 8px;
+  font-family: 'Space Grotesk', 'DM Sans', sans-serif;
+  font-weight: 700;
+  font-size: clamp(16px, 2.2vw, 26px);
+  color: rgba(255, 255, 255, 0.92);
+  -webkit-text-stroke: 1px #000;
+  paint-order: stroke fill;
+  text-shadow: 0 3px 10px rgba(0, 0, 0, 0.9);
+  max-width: 90%;
+  word-wrap: break-word;
+  animation: fadeIn 0.3s ease-out;
+}
+
 @keyframes waitDotPulse {
   0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
   40% { opacity: 1; transform: scale(1.15); }
+}
+
+/* ============================================================
+   3-2-1 COUNTDOWN INDICATOR (BEFORE VOCALS / AFTER INTERLUDE)
+   ============================================================ */
+.karaoke-countdown-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  animation: fadeIn 0.2s ease-out;
+}
+
+.karaoke-countdown-label {
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 800;
+  font-size: clamp(14px, 1.8vw, 20px);
+  letter-spacing: 3px;
+  color: #86efac;
+  -webkit-text-stroke: 1px #000;
+  text-shadow:
+    0 0 14px rgba(74, 222, 128, 0.8),
+    0 2px 6px #000;
+}
+
+.karaoke-countdown-number {
+  font-family: 'Space Grotesk', 'Arial Black', sans-serif;
+  font-weight: 900;
+  font-size: clamp(84px, 16vw, 180px);
+  line-height: 0.92;
+  color: #ffffff;
+  -webkit-text-stroke: 4px #000000;
+  paint-order: stroke fill;
+  text-shadow:
+    0 4px 0 rgba(0, 0, 0, 0.85),
+    0 14px 40px rgba(59, 130, 246, 0.8);
+  animation: countdownPulse 0.9s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.karaoke-countdown-next {
+  font-family: 'Space Grotesk', 'DM Sans', sans-serif;
+  font-weight: 700;
+  font-size: clamp(16px, 2.2vw, 26px);
+  color: rgba(255, 255, 255, 0.92);
+  -webkit-text-stroke: 1px #000;
+  paint-order: stroke fill;
+  text-shadow: 0 3px 10px rgba(0, 0, 0, 0.9);
+  max-width: 90%;
+  word-wrap: break-word;
+}
+
+@keyframes countdownPulse {
+  0% { transform: scale(1.55); opacity: 0; }
+  40% { transform: scale(0.95); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 /* ---------- SECONDARY BUTTONS ---------- */
@@ -994,7 +1066,6 @@ button { cursor: pointer; }
     0 0 50px rgba(239, 68, 68, 0.14);
   animation: modalPop 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
-
 .delete-modal-icon {
   width: 58px;
   height: 58px;
@@ -1007,7 +1078,6 @@ button { cursor: pointer; }
   color: #fca5a5;
   box-shadow: 0 0 26px rgba(239, 68, 68, 0.25);
 }
-
 .delete-modal h2 {
   font: 600 clamp(18px, 4vw, 21px) 'Space Grotesk', sans-serif;
   margin: 8px 0 8px;
@@ -1015,21 +1085,18 @@ button { cursor: pointer; }
   line-height: 1.25;
   word-break: break-word;
 }
-
 .delete-modal p {
   color: #9b94b0;
   font-size: 12px;
   line-height: 1.65;
   margin: 0 0 20px;
 }
-
 .delete-modal-actions {
   display: flex;
   justify-content: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-
 .delete-modal-actions .secondary-btn,
 .delete-modal-actions .danger-btn {
   min-width: 120px;
@@ -1037,7 +1104,6 @@ button { cursor: pointer; }
   padding: 11px 16px;
   font-size: 10px;
 }
-
 .danger-btn {
   display: inline-flex;
   align-items: center;
@@ -1065,11 +1131,7 @@ button { cursor: pointer; }
 /* ============================================================
    AUDIO FX SETTINGS — REDESIGNED (CLEAN + MODERN)
    ============================================================ */
-
-.settings-section {
-  margin-top: 32px;
-}
-
+.settings-section { margin-top: 32px; }
 .fx-head {
   display: flex;
   justify-content: space-between;
@@ -1078,15 +1140,12 @@ button { cursor: pointer; }
   flex-wrap: wrap;
   margin-bottom: 4px;
 }
-
 .fx-head-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
 }
-
-/* Status pill */
 .fx-status-pill {
   display: inline-flex;
   align-items: center;
@@ -1117,8 +1176,6 @@ button { cursor: pointer; }
   background: rgba(234, 179, 8, 0.1);
   border-color: rgba(234, 179, 8, 0.35);
 }
-
-/* Grid layout */
 .fx-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -1126,8 +1183,6 @@ button { cursor: pointer; }
   margin-top: 18px;
   align-items: start;
 }
-
-/* Card */
 .fx-card {
   position: relative;
   border: 1px solid #ffffff16;
@@ -1157,8 +1212,6 @@ button { cursor: pointer; }
     0 18px 40px rgba(0, 0, 0, 0.45),
     0 0 0 1px rgba(168, 85, 247, 0.15);
 }
-
-/* Card head */
 .fx-card-head {
   display: flex;
   justify-content: space-between;
@@ -1186,8 +1239,6 @@ button { cursor: pointer; }
   box-shadow: 0 0 10px rgba(168, 85, 247, 0.9);
 }
 .fx-card-head h3 { margin: 0; }
-
-/* Reset link */
 .fx-reset-link {
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.04);
@@ -1205,8 +1256,6 @@ button { cursor: pointer; }
   color: #e9d5ff;
 }
 .fx-reset-link:active { transform: scale(0.95); }
-
-/* Mic action row */
 .fx-actions {
   display: flex;
   gap: 8px;
@@ -1220,8 +1269,6 @@ button { cursor: pointer; }
   font-size: 9.5px;
   border-radius: 8px;
 }
-
-/* Mic live/off pill */
 .mic-status-dot {
   display: inline-flex;
   align-items: center;
@@ -1252,13 +1299,10 @@ button { cursor: pointer; }
   background: rgba(255, 255, 255, 0.05);
   border-color: rgba(255, 255, 255, 0.12);
 }
-
 @keyframes micLivePulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.85); }
 }
-
-/* Slider row */
 .fx-row {
   display: flex;
   flex-direction: column;
@@ -1285,8 +1329,6 @@ button { cursor: pointer; }
   border-radius: 6px;
   font-family: 'Space Grotesk', monospace;
 }
-
-/* Custom range slider */
 .fx-row input[type="range"] {
   width: 100%;
   height: 5px;
@@ -1320,16 +1362,12 @@ button { cursor: pointer; }
   box-shadow: 0 0 10px rgba(168, 85, 247, 0.85);
   cursor: pointer;
 }
-
-/* Custom checkbox */
 .fx-row input[type="checkbox"] {
   width: 18px;
   height: 18px;
   accent-color: #a855f7;
   cursor: pointer;
 }
-
-/* Inline checkbox row */
 .fx-row-inline {
   flex-direction: row;
   justify-content: space-between;
@@ -1348,7 +1386,6 @@ button { cursor: pointer; }
 }
 .page-enter { animation: pageEnter 0.32s cubic-bezier(0.16, 1, 0.3, 1); }
 .content > * { animation: pageEnter 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
-
 @keyframes orbFloatOne {
   0%, 100% { transform: translateY(0) scale(1); }
   50% { transform: translateY(-14px) scale(1.04); }
@@ -1391,6 +1428,7 @@ button { cursor: pointer; }
   .karaoke-tv-row { font-size: clamp(18px, 3.4vw, 34px); }
   .karaoke-tv-row-2 { font-size: clamp(16px, 2.8vw, 28px); }
   .karaoke-song-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .karaoke-countdown-number { font-size: clamp(70px, 14vw, 130px); }
 }
 
 /* ---------- RESPONSIVE: MOBILE ---------- */
@@ -1424,7 +1462,6 @@ button { cursor: pointer; }
     justify-content: flex-start;
     gap: 8px;
   }
-
   .karaoke-stage-top {
     flex-direction: row;
     flex-wrap: wrap;
@@ -1432,17 +1469,11 @@ button { cursor: pointer; }
     justify-content: space-between;
     gap: 6px;
   }
-  .karaoke-playing-bar {
-    font-size: 11px;
-    padding: 5px 9px;
-    max-width: 62%;
-    border-radius: 6px;
-  }
+  .karaoke-playing-bar { font-size: 11px; padding: 5px 9px; max-width: 62%; border-radius: 6px; }
   .karaoke-top-right { gap: 6px; }
   .karaoke-counter-badge { font-size: 11px; padding: 4px 7px; }
   .karaoke-close-btn { padding: 5px 8px; font-size: 9px; }
 
-  /* REMOVE SEEK BAR LINE ON MOBILE */
   .karaoke-seek-bar {
     display: none !important;
     width: 0 !important;
@@ -1451,20 +1482,8 @@ button { cursor: pointer; }
     padding: 0 !important;
   }
 
-  /* Lyrics: pure white text, blue fill only when sung, NO transparent look */
-  .karaoke-lyrics-center {
-    flex: 1;
-    padding: 8px 4px;
-    max-width: 100%;
-    overflow: visible;
-  }
-  .karaoke-two-row {
-    gap: 8px;
-    padding: 0;
-    background: none;
-    border-radius: 0;
-    backdrop-filter: none;
-  }
+  .karaoke-lyrics-center { flex: 1; padding: 8px 4px; max-width: 100%; overflow: visible; }
+  .karaoke-two-row { gap: 8px; padding: 0; background: none; border-radius: 0; backdrop-filter: none; }
   .karaoke-tv-row {
     font-size: clamp(18px, 5.6vw, 26px);
     font-weight: 800;
@@ -1481,7 +1500,6 @@ button { cursor: pointer; }
     -webkit-text-stroke: 0 !important;
   }
 
-  /* Word fill: single-layer gradient text, no stroke on mobile */
   .tv-word {
     color: transparent;
     background-image: linear-gradient(
@@ -1498,11 +1516,7 @@ button { cursor: pointer; }
     text-shadow: none;
     filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.85));
   }
-  .tv-word::after {
-    content: none;
-    display: none;
-  }
-
+  .tv-word::after { content: none; display: none; }
   .karaoke-tv-row-2,
   .karaoke-tv-row-2 .tv-word {
     color: #ffffff;
@@ -1513,7 +1527,12 @@ button { cursor: pointer; }
     filter: none;
   }
 
-  /* Queue bar compact */
+  /* Countdown mobile */
+  .karaoke-countdown-number { font-size: clamp(64px, 22vw, 110px); -webkit-text-stroke: 3px #000; }
+  .karaoke-countdown-label { font-size: 12px; letter-spacing: 2px; }
+  .karaoke-countdown-next { font-size: clamp(14px, 4.4vw, 20px); }
+  .karaoke-wait-next { font-size: clamp(14px, 4.4vw, 20px); }
+
   .karaoke-queue-bar {
     flex-direction: column;
     align-items: stretch;
@@ -1525,7 +1544,6 @@ button { cursor: pointer; }
   .queue-actions { justify-content: flex-start; }
   .karaoke-mini-btn { font-size: 8px; padding: 4px 7px; }
 
-  /* Player bottom compact */
   .karaoke-player-bottom { gap: 4px; padding-top: 2px; }
   .karaoke-progress-row { gap: 8px; padding: 6px 8px; }
   .karaoke-play-btn { width: 30px; height: 30px; }
@@ -1533,7 +1551,6 @@ button { cursor: pointer; }
   .karaoke-time { font-size: 10px; }
   .karaoke-mini-toggle { width: 28px; height: 28px; }
 
-  /* Idle view */
   .karaoke-idle-title { font-size: clamp(30px, 9vw, 46px); }
   .karaoke-idle-count { font-size: clamp(26px, 8vw, 42px); margin-bottom: 6px; }
   .karaoke-idle-picker { padding: 10px; border-radius: 10px; }
@@ -1542,7 +1559,6 @@ button { cursor: pointer; }
   .karaoke-idle-item-text strong { font-size: 11px; }
   .karaoke-idle-item-text small { font-size: 9px; }
 
-  /* Other pages */
   .hero { padding: 24px 18px; min-height: 220px; }
   .hero-art { display: none; }
   .page-heading { flex-direction: column; align-items: flex-start; gap: 12px; }
@@ -1572,7 +1588,6 @@ button { cursor: pointer; }
   .modal-actions .primary-btn { width: 100%; justify-content: center; }
   .reserve-modal { padding: 16px; max-height: calc(100dvh - 20px); }
 
-  /* Delete modal mobile */
   .delete-modal { padding: 22px 18px 18px; border-radius: 16px; }
   .delete-modal-icon { width: 50px; height: 50px; margin-bottom: 12px; }
   .delete-modal-actions { flex-direction: column-reverse; }

@@ -62,7 +62,6 @@ function getDeletedBuiltinIds(): string[] {
     return [];
   }
 }
-
 function saveDeletedBuiltinIds(ids: string[]) {
   try { localStorage.setItem(DELETED_BUILTIN_SF_KEY, JSON.stringify(ids)); } catch {}
 }
@@ -193,12 +192,10 @@ export default function App() {
   const [backgrounds, setBackgrounds] = useState<BackgroundItem[]>([]);
   const [shuffleBg, setShuffleBg] = useState<boolean>(true);
   const [activeBgIndex, setActiveBgIndex] = useState<number>(0);
-  // Built-in soundfonts filtered by persisted deleted ids
   const [soundfonts, setSoundfonts] = useState<SoundFontOption[]>(() => {
     const deleted = new Set(getDeletedBuiltinIds());
     return BUILTIN_SOUNDFONTS.filter(sf => !deleted.has(sf.id));
   });
-  // Uploaded soundfonts stored in IndexedDB
   const [storedSfs, setStoredSfs] = useState<SoundFontRecord[]>([]);
   const [selectedSoundfontId, setSelectedSoundfontId] = useState<string>('default');
   const [soundfontError, setSoundfontError] = useState<string | null>(null);
@@ -209,7 +206,6 @@ export default function App() {
   const [showIntroLogo, setShowIntroLogo] = useState(false);
   const [fx, setFx] = useState<AudioFxSettings>(() => loadFxSettings());
   const [micActive, setMicActive] = useState(false);
-  // Custom delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -329,7 +325,6 @@ export default function App() {
     void refreshSoundfonts();
     void checkFluidSynth().then(setEngineStatus);
     try {
-      // Re-sync built-in list from persisted deleted ids
       const deleted = new Set(getDeletedBuiltinIds());
       const visibleBuiltins = BUILTIN_SOUNDFONTS.filter(sf => !deleted.has(sf.id));
       setSoundfonts(visibleBuiltins);
@@ -342,7 +337,6 @@ export default function App() {
       else setSelectedSoundfontId('default');
       const savedQueue = localStorage.getItem(QUEUE_STORAGE_KEY);
       if (savedQueue) { const parsedQ = JSON.parse(savedQueue) as Song[]; if (Array.isArray(parsedQ)) setQueue(parsedQ); }
-      // Clean up legacy base64 soundfont data
       localStorage.removeItem('hayahay_sf_custom_url_v1');
       localStorage.removeItem('hayahay_sf_custom_name_v1');
     } catch {}
@@ -707,12 +701,20 @@ export default function App() {
   const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
   const nextLine = activeLyricIndex + 1 < timedLines.length ? timedLines[activeLyricIndex + 1] : null;
 
-  // Interlude detection: current time is past the end of the active line but before next line starts
   const isInterlude = Boolean(
     activeLine &&
     currentTime >= activeLine.endTime - 0.05 &&
     (nextLine ? currentTime < nextLine.time - 0.05 : true)
   );
+
+  // Determine which upcoming line to count down to (first line before vocals, or next line after interlude)
+  const countdownTargetLine: TimedLine | null = !activeLine
+    ? (timedLines[0] || null)
+    : (isInterlude ? nextLine : null);
+
+  const secondsToNextLine = countdownTargetLine ? countdownTargetLine.time - currentTime : Infinity;
+  const showCountdown = Boolean(countdownTargetLine && secondsToNextLine > 0 && secondsToNextLine <= 3.05);
+  const countdownNumber = showCountdown ? Math.ceil(secondsToNextLine) : 0;
 
   const activeSoundfont = getActiveSoundfont();
   const nextReservedSong = queue[0] || null;
@@ -945,17 +947,32 @@ export default function App() {
                               <div className="karaoke-wait-title">Instrumental</div>
                               <div className="karaoke-wait-sub">No synced lyrics for this track</div>
                             </div>
+                          ) : showCountdown && countdownTargetLine ? (
+                            <div className="karaoke-countdown-wrap">
+                              <div className="karaoke-countdown-label">
+                                {activeLine ? 'GET READY!' : 'STARTING IN'}
+                              </div>
+                              <div key={countdownNumber} className="karaoke-countdown-number">
+                                {countdownNumber}
+                              </div>
+                              <div className="karaoke-countdown-next">
+                                {countdownTargetLine.text}
+                              </div>
+                            </div>
                           ) : !activeLine ? (
                             <div className="karaoke-wait-state">
                               <div className="karaoke-wait-dots"><span/><span/><span/></div>
-                              <div className="karaoke-wait-title">Instrumental</div>
+                              <div className="karaoke-wait-title">Instrumental Intro</div>
                               <div className="karaoke-wait-sub">Waiting for the vocals to start…</div>
                             </div>
                           ) : isInterlude ? (
                             <div className="karaoke-wait-state">
                               <div className="karaoke-wait-dots"><span/><span/><span/></div>
-                              <div className="karaoke-wait-title">Instrumental break</div>
-                              <div className="karaoke-wait-sub">Listen to the melody…</div>
+                              <div className="karaoke-wait-title">Interlude</div>
+                              <div className="karaoke-wait-sub">Get ready for the next line…</div>
+                              {nextLine && (
+                                <div className="karaoke-wait-next">{nextLine.text}</div>
+                              )}
                             </div>
                           ) : (
                             <div className="karaoke-two-row">
@@ -1111,7 +1128,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* BUILT-IN SOUNDFONTS with delete button for all except default */}
                 <div className="sf-grid">
                   {soundfonts.map(sf => {
                     const isSelected = selectedSoundfontId === sf.id;
@@ -1145,7 +1161,6 @@ export default function App() {
                   })}
                 </div>
 
-                {/* UPLOADED SOUNDFONTS from IndexedDB */}
                 {storedSfs.length > 0 && (
                   <>
                     <div className="eyebrow" style={{ marginTop: '18px' }}>UPLOADED SOUNDFONTS</div>
@@ -1319,7 +1334,6 @@ export default function App() {
         </div>
       )}
 
-      {/* CUSTOM DELETE SOUNDFONT CONFIRMATION MODAL */}
       {deleteTarget && (
         <div className="modal-backdrop" onClick={() => !isDeleting && setDeleteTarget(null)}>
           <div className="delete-modal" onClick={e => e.stopPropagation()}>
