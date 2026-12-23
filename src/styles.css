@@ -801,7 +801,6 @@ button { cursor: pointer; }
 }
 
 /* ---------- STRONG WAITING INDICATOR (INTRO / INTERLUDE) ---------- */
-/* Elegant karaoke stage style — no card box, only subtle glow + strokes */
 .karaoke-wait-state.karaoke-wait-strong {
   display: flex;
   flex-direction: column;
@@ -891,7 +890,7 @@ button { cursor: pointer; }
 }
 
 /* ============================================================
-   3-2-1 COUNTDOWN INDICATOR (BEFORE VOCALS / AFTER INTERLUDE)
+   3-2-1 COUNTDOWN INDICATOR
    ============================================================ */
 .karaoke-countdown-wrap {
   display: flex;
@@ -1213,7 +1212,7 @@ button { cursor: pointer; }
 }
 
 /* ============================================================
-   AUDIO FX SETTINGS — REDESIGNED (CLEAN + MODERN)
+   AUDIO FX SETTINGS
    ============================================================ */
 .settings-section { margin-top: 32px; }
 .fx-head {
@@ -1463,6 +1462,143 @@ button { cursor: pointer; }
   justify-content: flex-start;
 }
 
+/* ============================================================
+   SCORE RESULT MODAL (POST-SONG)
+   ============================================================ */
+.score-result-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(5, 4, 12, 0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: fadeIn 0.22s ease-out;
+}
+
+.score-result-modal {
+  position: relative;
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  background: #151225;
+  border: 1px solid rgba(168, 85, 247, 0.5);
+  border-radius: 22px;
+  padding: 28px 26px 22px;
+  text-align: center;
+  box-shadow:
+    0 25px 90px rgba(0, 0, 0, 0.75),
+    0 0 60px rgba(139, 92, 246, 0.25);
+  animation: popIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.score-result-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  margin: 0 auto 14px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 2px solid;
+  box-shadow: 0 0 30px rgba(168, 85, 247, 0.35);
+}
+
+.score-result-modal .eyebrow {
+  display: block;
+  text-align: center;
+  margin-bottom: 4px;
+}
+
+.score-result-modal h2 {
+  font: 700 clamp(18px, 4vw, 22px) 'Space Grotesk', sans-serif;
+  color: #f5f3ff;
+  margin: 6px 0 4px;
+  word-break: break-word;
+}
+
+.score-result-modal p {
+  color: #9992aa;
+  font-size: 12px;
+  margin: 0 0 14px;
+}
+
+.score-result-number {
+  font: 900 clamp(64px, 14vw, 110px)/1 'Space Grotesk', 'Arial Black', sans-serif;
+  -webkit-text-stroke: 3px #000;
+  paint-order: stroke fill;
+  text-shadow: 0 6px 0 rgba(0, 0, 0, 0.7), 0 14px 40px currentColor;
+  margin: 6px 0 10px;
+  letter-spacing: -2px;
+}
+
+.score-result-badge {
+  display: inline-block;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  background: rgba(255, 255, 255, 0.04);
+  margin-bottom: 18px;
+}
+
+.score-result-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 14px;
+}
+
+.score-result-stats > div {
+  text-align: center;
+}
+
+.score-result-stats small {
+  display: block;
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  color: #827b96;
+  margin-bottom: 4px;
+}
+
+.score-result-stats strong {
+  display: block;
+  font: 700 12px 'Space Grotesk', sans-serif;
+  color: #f5f3ff;
+}
+
+.score-result-note {
+  font-size: 11px;
+  line-height: 1.6;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+}
+
+.score-result-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.score-result-actions .primary-btn,
+.score-result-actions .secondary-btn {
+  min-width: 120px;
+  justify-content: center;
+}
+
 /* ---------- ANIMATIONS ---------- */
 @keyframes pageEnter {
   from { opacity: 0; transform: translateY(10px); }
@@ -1632,6 +1768,16 @@ button { cursor: pointer; }
   }
   .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-next {
     font-size: clamp(16px, 4.6vw, 22px);
+  }
+
+  /* Score result modal mobile */
+  .score-result-modal {
+    padding: 22px 18px 18px;
+    border-radius: 18px;
+  }
+  .score-result-actions .primary-btn,
+  .score-result-actions .secondary-btn {
+    flex: 1;
   }
 
   .karaoke-queue-bar {

@@ -19,6 +19,9 @@ import {
   loadFxSettings, saveFxSettings, resetFxSettings, isDefaultFx,
   DEFAULT_FX, buildSpeakerChain, buildMicChain, type AudioFxSettings
 } from './services/audioEffects';
+import { createScoreTracker, type ScoreTracker, type ScoreSummary } from './services/scoreService';
+import ScoreResultModal from './components/ScoreMeter';
+import { playRewardForScore } from './services/rewardSound';
 import type { Song } from './types/music';
 
 type Page = 'Home' | 'My Songs' | 'Karaoke' | 'MIDI Studio' | 'Backgrounds' | 'Settings';
@@ -47,7 +50,6 @@ const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
 const DELETED_BUILTIN_SF_KEY = 'hayahay_deleted_builtin_sfs';
 const QUEUE_STORAGE_KEY = 'hayahay_queue_v1';
 
-// Real instrumental break threshold (seconds). Smaller gaps = continuous lyrics, no countdown.
 const INTERLUDE_MIN_GAP = 3.5;
 
 const BUILTIN_SOUNDFONTS: SoundFontOption[] = [
@@ -209,6 +211,11 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // ── Post-song score state ──
+  const [scoreSummary, setScoreSummary] = useState<ScoreSummary | null>(null);
+  const [showScoreModal, setShowScoreModal] = useState(false);
+  const [pendingNextSong, setPendingNextSong] = useState<Song | null>(null);
+
   const synthRef = useRef<WorkletSynthesizer | null>(null);
   const seqRef = useRef<Sequencer | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -219,12 +226,18 @@ export default function App() {
   const songEndedRef = useRef<boolean>(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const introTimerRef = useRef<number | null>(null);
+  const scoreTrackerRef = useRef<ScoreTracker | null>(null);
 
   const speakerChainRef = useRef<ReturnType<typeof buildSpeakerChain> | null>(null);
   const micChainRef = useRef<ReturnType<typeof buildMicChain> | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const fxRef = useRef<AudioFxSettings>(fx);
+
+  const autoNextRef = useRef(autoNext);
+  const queueRef = useRef(queue);
+  useEffect(() => { autoNextRef.current = autoNext; }, [autoNext]);
+  useEffect(() => { queueRef.current = queue; }, [queue]);
 
   useEffect(() => {
     fxRef.current = fx;
@@ -359,6 +372,7 @@ export default function App() {
         micStreamRef.current?.getTracks().forEach(t => t.stop());
         micChainRef.current?.dispose();
       } catch {}
+      scoreTrackerRef.current?.dispose();
     };
   }, []);
 
@@ -449,6 +463,15 @@ export default function App() {
     setActiveBgIndex(Math.floor(Math.random() * Math.max(1, backgrounds.length)));
     setShowIntroLogo(true);
 
+    // Reset score state
+    setScoreSummary(null);
+    setShowScoreModal(false);
+    setPendingNextSong(null);
+    scoreTrackerRef.current?.reset();
+    if (!scoreTrackerRef.current) {
+      scoreTrackerRef.current = createScoreTracker();
+    }
+
     try {
       const midi = new Midi(song.midiData.slice(0));
       if (midi.duration) setPlayerDuration(midi.duration);
@@ -483,6 +506,12 @@ export default function App() {
       const built = buildTimedLinesFromRaw(rawEvents, midi.duration);
       const cleaned = built.filter(l => l.text.trim().length > 0 && l.words.length > 0);
       setTimedLines(cleaned);
+
+      const wordTimeline = cleaned.flatMap(l => l.words.map(w => ({
+        text: w.text, time: w.time, endTime: w.endTime
+      })));
+      scoreTrackerRef.current?.setTimeline(wordTimeline);
+
       introTimerRef.current = window.setTimeout(() => {
         setShowIntroLogo(false);
         void playSongImmediate(song);
@@ -503,10 +532,29 @@ export default function App() {
       seq.play(); setIsPlaying(true); songEndedRef.current = false;
 
       const tick = () => {
-        if (!seqRef.current) return;
-        const t = seqRef.current.currentTime; setCurrentTime(t >= 0 ? t : 0);
-        const maxDur = playerDuration || song.durationSeconds || 0;
-        if (maxDur > 0 && t >= maxDur - 0.05) { handleSongEnded(); return; }
+        const seqNow = seqRef.current;
+        if (!seqNow) return;
+
+        const t = seqNow.currentTime;
+        setCurrentTime(t >= 0 ? t : 0);
+
+        // Silent score update (no live state setter — only tracker)
+        const tracker = scoreTrackerRef.current;
+        if (tracker) tracker.update(t);
+
+        let maxDur = playerDuration || song.durationSeconds || 0;
+        const anySeq = seqNow as any;
+        if (maxDur <= 0 && typeof anySeq.duration === 'number' && anySeq.duration > 0) {
+          maxDur = anySeq.duration;
+        }
+        if (maxDur > 0 && t >= maxDur - 0.1) { handleSongEnded(); return; }
+
+        const isStopped =
+          anySeq.isFinished === true ||
+          anySeq.isPlaying === false ||
+          anySeq.paused === true;
+        if (isStopped && t > 0.5) { handleSongEnded(); return; }
+
         rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
@@ -599,6 +647,7 @@ export default function App() {
         micChainRef.current.setMuted(false);
         micChainRef.current.apply(fxRef.current);
         setMicActive(true);
+        scoreTrackerRef.current?.setMicActive(true);
         return;
       }
 
@@ -616,6 +665,10 @@ export default function App() {
       micChainRef.current.setMuted(false);
       src.connect(micChainRef.current.input);
       setMicActive(true);
+
+      const tracker = scoreTrackerRef.current || createScoreTracker();
+      scoreTrackerRef.current = tracker;
+      tracker.attachMicStream(stream);
     } catch (err) {
       console.error(err);
       alert('Hindi ma-access ang microphone. Payagan ang mic permission sa browser.');
@@ -633,17 +686,61 @@ export default function App() {
     micSourceRef.current = null;
     micStreamRef.current = null;
     setMicActive(false);
+    scoreTrackerRef.current?.detachMic();
   }
 
   function handleSongEnded() {
-    if (songEndedRef.current) return; songEndedRef.current = true;
+    if (songEndedRef.current) return;
+    songEndedRef.current = true;
+
+    // Finalize score + show result modal
+    const tracker = scoreTrackerRef.current;
+    let summary: ScoreSummary = {
+      score: 0, wordsHit: 0, wordsTotal: 0,
+      micUsed: false, voiceDetected: false
+    };
+    if (tracker) {
+      summary = tracker.finalize();
+    }
+
+    console.log('[Karaoke] Song ended — summary:', summary, 'autoNext:', autoNextRef.current, 'queue:', queueRef.current.length);
+
     stopPlayback();
-    if (autoNext && queue.length > 0) {
-      const [next, ...rest] = queue; persistQueue(rest);
-      window.setTimeout(() => { void startKaraoke(next); }, 500);
+
+    // Show modal with reward sound
+    setScoreSummary(summary);
+    setShowScoreModal(true);
+    playRewardForScore(summary.score, summary.voiceDetected);
+
+    // Remember what plays next; only start after modal is closed
+    if (autoNextRef.current && queueRef.current.length > 0) {
+      const [next, ...rest] = queueRef.current;
+      persistQueue(rest);
+      setPendingNextSong(next);
+    } else {
+      setPendingNextSong(null);
+    }
+  }
+
+  function closeScoreModal() {
+    setShowScoreModal(false);
+    setScoreSummary(null);
+
+    const next = pendingNextSong;
+    setPendingNextSong(null);
+    if (next) {
+      window.setTimeout(() => { void startKaraoke(next); }, 250);
     } else {
       setPlayingSong(null);
     }
+  }
+
+  function playAgainFromModal() {
+    const current = playingSong;
+    setShowScoreModal(false);
+    setScoreSummary(null);
+    setPendingNextSong(null);
+    if (current) void startKaraoke(current);
   }
 
   async function playPause() {
@@ -660,11 +757,29 @@ export default function App() {
         loadedSongIdRef.current = playingSong.id; seq.currentTime = 0;
       } else if (currentTime > 0) seq.currentTime = currentTime;
       seq.play(); setIsPlaying(true); songEndedRef.current = false;
+
       const tick = () => {
-        if (!seqRef.current) return;
-        const t = seqRef.current.currentTime; setCurrentTime(t >= 0 ? t : 0);
-        const maxDur = playerDuration || playingSong.durationSeconds || 0;
-        if (maxDur > 0 && t >= maxDur - 0.05) { handleSongEnded(); return; }
+        const seqNow = seqRef.current;
+        if (!seqNow) return;
+        const t = seqNow.currentTime;
+        setCurrentTime(t >= 0 ? t : 0);
+
+        const tracker = scoreTrackerRef.current;
+        if (tracker) tracker.update(t);
+
+        let maxDur = playerDuration || playingSong.durationSeconds || 0;
+        const anySeq = seqNow as any;
+        if (maxDur <= 0 && typeof anySeq.duration === 'number' && anySeq.duration > 0) {
+          maxDur = anySeq.duration;
+        }
+        if (maxDur > 0 && t >= maxDur - 0.1) { handleSongEnded(); return; }
+
+        const isStopped =
+          anySeq.isFinished === true ||
+          anySeq.isPlaying === false ||
+          anySeq.paused === true;
+        if (isStopped && t > 0.5) { handleSongEnded(); return; }
+
         rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
@@ -708,7 +823,6 @@ export default function App() {
   const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
   const nextLine = activeLyricIndex + 1 < timedLines.length ? timedLines[activeLyricIndex + 1] : null;
 
-  // ── Kailan TALAGA tapos ang vocal sa loob ng isang line? ──
   const getSungEndTime = (line: TimedLine | null): number => {
     if (!line) return 0;
     if (line.words && line.words.length > 0) {
@@ -720,7 +834,6 @@ export default function App() {
 
   const activeLineSungEnd = activeLine ? getSungEndTime(activeLine) : 0;
 
-  // Tunay na gap bago ang next line. Kung maliit lang, tuloy-tuloy ang lyrics.
   const gapToNext = activeLine && nextLine
     ? Math.max(0, nextLine.time - activeLineSungEnd)
     : Infinity;
@@ -729,7 +842,6 @@ export default function App() {
     timedLines.length > 0 && currentTime < (timedLines[0]?.time ?? 0) - 0.02
   );
 
-  // Totoong interlude = tapos na ang vocal + malaking instrumental gap (>= 3.5s)
   const isTrueInterlude = Boolean(
     activeLine &&
     nextLine &&
@@ -744,7 +856,6 @@ export default function App() {
     currentTime >= activeLineSungEnd + 0.5
   );
 
-  // Kung walang tunay na break, ituring pa ring active ang line hanggang next line (tuloy-tuloy ang lyrics)
   const isInsideActiveLine = Boolean(
     activeLine &&
     currentTime >= activeLine.time - 0.02 &&
@@ -1450,6 +1561,17 @@ export default function App() {
             <div className="progress"><i style={{ width: `${percent}%` }}/></div>
           </div>
         </div>
+      )}
+
+      {/* Post-song Score Result Modal with reward sound */}
+      {showScoreModal && scoreSummary && (
+        <ScoreResultModal
+          summary={scoreSummary}
+          songTitle={playingSong?.title}
+          songArtist={playingSong?.artist}
+          onClose={closeScoreModal}
+          onPlayAgain={playingSong ? playAgainFromModal : undefined}
+        />
       )}
     </div>
   );
