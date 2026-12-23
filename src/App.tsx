@@ -67,9 +67,9 @@ const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
 const DELETED_BUILTIN_SF_KEY = 'hayahay_deleted_builtin_sfs';
 const QUEUE_STORAGE_KEY = 'hayahay_queue_v1';
 
+// Platinum soundfont removed (464 MB file not in repo / exceeds GitHub 100MB limit)
 const BUILTIN_SOUNDFONTS: SoundFontOption[] = [
-  { id: 'default', name: 'Default SoundFont (default.sf2)', url: '/soundfonts/default.sf2', description: 'Built-in General MIDI SoundFont' },
-  { id: 'platinum', name: 'Platinum Major HD 10 SoundBank', url: '/soundfonts/platinum major.hd 10 soundbank.sf2', description: 'Custom Platinum HD SoundFont' }
+  { id: 'default', name: 'Default SoundFont (default.sf2)', url: '/soundfonts/default.sf2', description: 'Built-in General MIDI SoundFont' }
 ];
 
 function getDeletedBuiltinIds(): string[] {
@@ -383,9 +383,15 @@ export default function App() {
       const raw = localStorage.getItem(BG_STORAGE_KEY);
       if (raw) { const parsed = JSON.parse(raw) as BackgroundItem[]; if (Array.isArray(parsed)) setBackgrounds(parsed); }
       const shuffle = localStorage.getItem(BG_SHUFFLE_KEY); if (shuffle !== null) setShuffleBg(shuffle === '1');
+
       const savedSf = localStorage.getItem(SF_STORAGE_KEY);
-      if (savedSf && visibleBuiltins.some(sf => sf.id === savedSf)) setSelectedSoundfontId(savedSf);
-      else setSelectedSoundfontId('default');
+      if (savedSf && visibleBuiltins.some(sf => sf.id === savedSf)) {
+        setSelectedSoundfontId(savedSf);
+      } else {
+        setSelectedSoundfontId('default');
+        try { localStorage.setItem(SF_STORAGE_KEY, 'default'); } catch {}
+      }
+
       const savedQueue = localStorage.getItem(QUEUE_STORAGE_KEY);
       if (savedQueue) { const parsedQ = JSON.parse(savedQueue) as Song[]; if (Array.isArray(parsedQ)) setQueue(parsedQ); }
       localStorage.removeItem('hayahay_sf_custom_url_v1');
@@ -628,7 +634,9 @@ export default function App() {
         }
       }
       const built = buildTimedLinesFromRaw(rawEvents, midi.duration);
-      setTimedLines(built);
+      // Drop empty/placeholder lines so the first real line defines the intro cutoff
+      const cleaned = built.filter(l => l.text.trim().length > 0 && l.words.length > 0);
+      setTimedLines(cleaned);
       introTimerRef.current = window.setTimeout(() => {
         setShowIntroLogo(false);
         void playSongImmediate(song);
@@ -1001,20 +1009,40 @@ export default function App() {
   const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
   const nextLine = activeLyricIndex + 1 < timedLines.length ? timedLines[activeLyricIndex + 1] : null;
 
-  const isInterlude = Boolean(
+  // A line is only "singing" inside its own [time, endTime) window
+  const isInsideActiveLine = Boolean(
     activeLine &&
-    currentTime >= activeLine.endTime - 0.05 &&
-    (nextLine ? currentTime < nextLine.time - 0.05 : true)
+    currentTime >= activeLine.time - 0.02 &&
+    currentTime < activeLine.endTime - 0.02
   );
 
-  // Determine which upcoming line to count down to (first line before vocals, or next line after interlude)
-  const countdownTargetLine: TimedLine | null = !activeLine
-    ? (timedLines[0] || null)
-    : (isInterlude ? nextLine : null);
+  const isBeforeFirstLine = Boolean(
+    timedLines.length > 0 && currentTime < (timedLines[0]?.time ?? 0) - 0.02
+  );
+
+  const isInterlude = Boolean(
+    activeLine &&
+    !isInsideActiveLine &&
+    nextLine &&
+    currentTime < nextLine.time - 0.02
+  );
+
+  const countdownTargetLine: TimedLine | null =
+    isBeforeFirstLine ? (timedLines[0] || null)
+    : isInterlude ? nextLine
+    : null;
 
   const secondsToNextLine = countdownTargetLine ? countdownTargetLine.time - currentTime : Infinity;
   const showCountdown = Boolean(countdownTargetLine && secondsToNextLine > 0 && secondsToNextLine <= 3.05);
   const countdownNumber = showCountdown ? Math.ceil(secondsToNextLine) : 0;
+
+  // Persistent waiting indicator for the whole intro/interlude (outside 3s countdown)
+  const showWaitingIndicator =
+    Boolean(playingSong) &&
+    !showIntroLogo &&
+    timedLines.length > 0 &&
+    !showCountdown &&
+    (isBeforeFirstLine || isInterlude || !activeLine);
 
   const activeSoundfont = getActiveSoundfont();
   const nextReservedSong = queue[0] || null;
@@ -1466,7 +1494,7 @@ export default function App() {
                           ) : showCountdown && countdownTargetLine ? (
                             <div className="karaoke-countdown-wrap">
                               <div className="karaoke-countdown-label">
-                                {activeLine ? 'GET READY!' : 'STARTING IN'}
+                                {isBeforeFirstLine ? 'STARTING IN' : 'GET READY!'}
                               </div>
                               <div key={countdownNumber} className="karaoke-countdown-number">
                                 {countdownNumber}
@@ -1475,22 +1503,24 @@ export default function App() {
                                 {countdownTargetLine.text}
                               </div>
                             </div>
-                          ) : !activeLine ? (
-                            <div className="karaoke-wait-state">
+                          ) : showWaitingIndicator ? (
+                            <div className="karaoke-wait-state karaoke-wait-strong">
                               <div className="karaoke-wait-dots"><span/><span/><span/></div>
-                              <div className="karaoke-wait-title">Instrumental Intro</div>
-                              <div className="karaoke-wait-sub">Waiting for the vocals to start…</div>
-                            </div>
-                          ) : isInterlude ? (
-                            <div className="karaoke-wait-state">
-                              <div className="karaoke-wait-dots"><span/><span/><span/></div>
-                              <div className="karaoke-wait-title">Interlude</div>
-                              <div className="karaoke-wait-sub">Get ready for the next line…</div>
-                              {nextLine && (
-                                <div className="karaoke-wait-next">{nextLine.text}</div>
+                              <div className="karaoke-wait-title">
+                                {isBeforeFirstLine ? '♪ INTRO — GET READY TO SING ♪' : '♪ INTERLUDE ♪'}
+                              </div>
+                              <div className="karaoke-wait-sub">
+                                {isBeforeFirstLine
+                                  ? 'The first lyrics will start soon…'
+                                  : 'Get ready — the next line is coming…'}
+                              </div>
+                              {countdownTargetLine && (
+                                <div className="karaoke-wait-next">
+                                  Next: {countdownTargetLine.text}
+                                </div>
                               )}
                             </div>
-                          ) : (
+                          ) : isInsideActiveLine && activeLine ? (
                             <div className="karaoke-two-row">
                               <div className="karaoke-tv-row karaoke-tv-row-1">
                                 {activeLine.words.length > 0
@@ -1500,6 +1530,12 @@ export default function App() {
                               {nextLine && (
                                 <div className="karaoke-tv-row karaoke-tv-row-2">{nextLine.text}</div>
                               )}
+                            </div>
+                          ) : (
+                            <div className="karaoke-wait-state karaoke-wait-strong">
+                              <div className="karaoke-wait-dots"><span/><span/><span/></div>
+                              <div className="karaoke-wait-title">♪ WAITING FOR LYRICS ♪</div>
+                              <div className="karaoke-wait-sub">Standby…</div>
                             </div>
                           )}
                         </div>
