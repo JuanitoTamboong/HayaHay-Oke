@@ -47,7 +47,9 @@ const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
 const DELETED_BUILTIN_SF_KEY = 'hayahay_deleted_builtin_sfs';
 const QUEUE_STORAGE_KEY = 'hayahay_queue_v1';
 
-// Platinum soundfont removed (464 MB file not in repo / exceeds GitHub 100MB limit)
+// Real instrumental break threshold (seconds). Smaller gaps = continuous lyrics, no countdown.
+const INTERLUDE_MIN_GAP = 3.5;
+
 const BUILTIN_SOUNDFONTS: SoundFontOption[] = [
   { id: 'default', name: 'Default SoundFont (default.sf2)', url: '/soundfonts/default.sf2', description: 'Built-in General MIDI SoundFont' }
 ];
@@ -58,9 +60,7 @@ function getDeletedBuiltinIds(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 function saveDeletedBuiltinIds(ids: string[]) {
   try { localStorage.setItem(DELETED_BUILTIN_SF_KEY, JSON.stringify(ids)); } catch {}
@@ -481,7 +481,6 @@ export default function App() {
         }
       }
       const built = buildTimedLinesFromRaw(rawEvents, midi.duration);
-      // Drop empty/placeholder lines so the first real line defines the intro cutoff
       const cleaned = built.filter(l => l.text.trim().length > 0 && l.words.length > 0);
       setTimedLines(cleaned);
       introTimerRef.current = window.setTimeout(() => {
@@ -709,40 +708,68 @@ export default function App() {
   const activeLine = activeLyricIndex >= 0 ? timedLines[activeLyricIndex] : null;
   const nextLine = activeLyricIndex + 1 < timedLines.length ? timedLines[activeLyricIndex + 1] : null;
 
-  // A line is only "singing" inside its own [time, endTime) window
-  const isInsideActiveLine = Boolean(
-    activeLine &&
-    currentTime >= activeLine.time - 0.02 &&
-    currentTime < activeLine.endTime - 0.02
-  );
+  // ── Kailan TALAGA tapos ang vocal sa loob ng isang line? ──
+  const getSungEndTime = (line: TimedLine | null): number => {
+    if (!line) return 0;
+    if (line.words && line.words.length > 0) {
+      const lastWordEnd = line.words[line.words.length - 1].endTime;
+      return Math.max(lastWordEnd, line.time + 0.4);
+    }
+    return Math.min(line.endTime, line.time + Math.max(2.0, line.text.length * 0.11));
+  };
+
+  const activeLineSungEnd = activeLine ? getSungEndTime(activeLine) : 0;
+
+  // Tunay na gap bago ang next line. Kung maliit lang, tuloy-tuloy ang lyrics.
+  const gapToNext = activeLine && nextLine
+    ? Math.max(0, nextLine.time - activeLineSungEnd)
+    : Infinity;
 
   const isBeforeFirstLine = Boolean(
     timedLines.length > 0 && currentTime < (timedLines[0]?.time ?? 0) - 0.02
   );
 
-  const isInterlude = Boolean(
+  // Totoong interlude = tapos na ang vocal + malaking instrumental gap (>= 3.5s)
+  const isTrueInterlude = Boolean(
     activeLine &&
-    !isInsideActiveLine &&
     nextLine &&
-    currentTime < nextLine.time - 0.02
+    currentTime >= activeLineSungEnd &&
+    currentTime < nextLine.time - 0.02 &&
+    gapToNext >= INTERLUDE_MIN_GAP
+  );
+
+  const isAfterLastLine = Boolean(
+    activeLine &&
+    !nextLine &&
+    currentTime >= activeLineSungEnd + 0.5
+  );
+
+  // Kung walang tunay na break, ituring pa ring active ang line hanggang next line (tuloy-tuloy ang lyrics)
+  const isInsideActiveLine = Boolean(
+    activeLine &&
+    currentTime >= activeLine.time - 0.02 &&
+    (currentTime < activeLineSungEnd || !isTrueInterlude)
   );
 
   const countdownTargetLine: TimedLine | null =
     isBeforeFirstLine ? (timedLines[0] || null)
-    : isInterlude ? nextLine
+    : isTrueInterlude ? nextLine
     : null;
 
   const secondsToNextLine = countdownTargetLine ? countdownTargetLine.time - currentTime : Infinity;
-  const showCountdown = Boolean(countdownTargetLine && secondsToNextLine > 0 && secondsToNextLine <= 3.05);
+  const showCountdown = Boolean(
+    countdownTargetLine &&
+    secondsToNextLine > 0 &&
+    secondsToNextLine <= 3.05
+  );
   const countdownNumber = showCountdown ? Math.ceil(secondsToNextLine) : 0;
 
-  // Persistent waiting indicator for the whole intro/interlude (outside 3s countdown)
   const showWaitingIndicator =
     Boolean(playingSong) &&
     !showIntroLogo &&
     timedLines.length > 0 &&
     !showCountdown &&
-    (isBeforeFirstLine || isInterlude || !activeLine);
+    (isBeforeFirstLine || isTrueInterlude || !activeLine || isAfterLastLine);
 
   const activeSoundfont = getActiveSoundfont();
   const nextReservedSong = queue[0] || null;
@@ -991,12 +1018,18 @@ export default function App() {
                             <div className="karaoke-wait-state karaoke-wait-strong">
                               <div className="karaoke-wait-dots"><span/><span/><span/></div>
                               <div className="karaoke-wait-title">
-                                {isBeforeFirstLine ? '♪ INTRO — GET READY TO SING ♪' : '♪ INTERLUDE ♪'}
+                                {isBeforeFirstLine
+                                  ? '♪ INTRO — GET READY TO SING ♪'
+                                  : isAfterLastLine
+                                    ? '♪ BREAK — WAIT FOR NEXT SECTION ♪'
+                                    : '♪ INTERLUDE — PAUSE & WAIT ♪'}
                               </div>
                               <div className="karaoke-wait-sub">
                                 {isBeforeFirstLine
                                   ? 'The first lyrics will start soon…'
-                                  : 'Get ready — the next line is coming…'}
+                                  : isAfterLastLine
+                                    ? 'Instrumental break…'
+                                    : 'Huwag pa kumanta — may instrumental break'}
                               </div>
                               {countdownTargetLine && (
                                 <div className="karaoke-wait-next">

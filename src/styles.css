@@ -758,7 +758,7 @@ button { cursor: pointer; }
 .karaoke-mini-toggle:hover { background: rgba(255, 255, 255, 0.22); color: #fff; }
 .karaoke-mini-toggle.active { background: rgba(168, 85, 247, 0.45); color: #f3e8ff; }
 
-/* ---------- WAITING STATE ---------- */
+/* ---------- WAITING STATE (BASE) ---------- */
 .karaoke-wait-state {
   display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 10px; text-align: center;
@@ -786,7 +786,6 @@ button { cursor: pointer; }
   text-shadow: 0 2px 6px #000; max-width: 38ch;
 }
 
-/* Next line preview inside waiting / interlude */
 .karaoke-wait-next {
   margin-top: 8px;
   font-family: 'Space Grotesk', 'DM Sans', sans-serif;
@@ -802,39 +801,60 @@ button { cursor: pointer; }
 }
 
 /* ---------- STRONG WAITING INDICATOR (INTRO / INTERLUDE) ---------- */
+/* Elegant karaoke stage style — no card box, only subtle glow + strokes */
 .karaoke-wait-state.karaoke-wait-strong {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 14px;
   text-align: center;
-  padding: 28px 40px;
-  border-radius: 20px;
-  background: rgba(6, 6, 13, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow:
-    0 18px 50px rgba(0, 0, 0, 0.65),
-    0 0 0 1px rgba(168, 85, 247, 0.12) inset;
-  max-width: 90%;
-  animation: fadeIn 0.25s ease-out;
+  padding: 20px 32px;
+  border-radius: 0;
+  background: none;
+  border: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+  max-width: 92%;
+  animation: fadeIn 0.3s ease-out;
+}
+
+.karaoke-wait-state.karaoke-wait-strong .karaoke-wait-dots {
+  position: relative;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.karaoke-wait-state.karaoke-wait-strong .karaoke-wait-dots::before {
+  content: '';
+  position: absolute;
+  inset: -18px -30px;
+  background: radial-gradient(closest-side, rgba(147, 197, 253, 0.25), transparent 70%);
+  filter: blur(8px);
+  z-index: -1;
+  animation: waitGlow 2.4s ease-in-out infinite;
+}
+.karaoke-wait-state.karaoke-wait-strong .karaoke-wait-dots span {
+  width: 10px;
+  height: 10px;
+  background: #93c5fd;
+  box-shadow: 0 0 16px rgba(147, 197, 253, 0.95);
 }
 
 .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-title {
-  font: 900 clamp(22px, 2.8vw, 36px) 'Space Grotesk', sans-serif;
+  font: 900 clamp(26px, 3.2vw, 44px) 'Space Grotesk', sans-serif;
   color: #ffffff;
-  letter-spacing: 1px;
-  -webkit-text-stroke: 2px #05060a;
+  letter-spacing: 1.5px;
+  -webkit-text-stroke: 3px #05060a;
   paint-order: stroke fill;
   text-shadow:
-    0 3px 0 rgba(0, 0, 0, 0.85),
-    0 6px 22px rgba(168, 85, 247, 0.55);
+    0 4px 0 rgba(0, 0, 0, 0.85),
+    0 8px 28px rgba(168, 85, 247, 0.65),
+    0 0 60px rgba(147, 197, 253, 0.35);
 }
 
 .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-sub {
-  font: 500 13px 'DM Sans', sans-serif;
+  font: 500 14px 'DM Sans', sans-serif;
   color: rgba(235, 232, 250, 0.9);
   text-shadow: 0 2px 6px #000;
   max-width: 46ch;
@@ -842,25 +862,29 @@ button { cursor: pointer; }
 }
 
 .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-next {
-  margin-top: 4px;
+  margin-top: 2px;
   font-family: 'Space Grotesk', 'DM Sans', sans-serif;
   font-weight: 800;
-  font-size: clamp(16px, 2vw, 24px);
+  font-size: clamp(18px, 2.4vw, 28px);
   color: #93c5fd;
-  -webkit-text-stroke: 1px #000;
+  -webkit-text-stroke: 1.5px #000;
   paint-order: stroke fill;
   text-shadow:
     0 2px 0 rgba(0, 0, 0, 0.85),
-    0 6px 20px rgba(59, 130, 246, 0.55);
-  max-width: 90%;
+    0 8px 26px rgba(59, 130, 246, 0.75);
+  max-width: 92%;
   word-wrap: break-word;
+  animation: waitNextSlide 0.45s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.karaoke-wait-state.karaoke-wait-strong .karaoke-wait-dots span {
-  background: #93c5fd;
-  box-shadow: 0 0 14px rgba(147, 197, 253, 0.95);
+@keyframes waitGlow {
+  0%, 100% { opacity: 0.5; transform: scale(0.9); }
+  50%      { opacity: 1;   transform: scale(1.05); }
 }
-
+@keyframes waitNextSlide {
+  0% { opacity: 0; transform: translateY(10px) scale(0.96); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
 @keyframes waitDotPulse {
   0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
   40% { opacity: 1; transform: scale(1.15); }
@@ -1595,20 +1619,19 @@ button { cursor: pointer; }
 
   /* Strong waiting indicator mobile */
   .karaoke-wait-state.karaoke-wait-strong {
-    padding: 20px 22px;
-    border-radius: 16px;
-    gap: 8px;
-    max-width: 96%;
+    padding: 14px 16px;
+    gap: 10px;
+    max-width: 98%;
   }
   .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-title {
-    font-size: clamp(18px, 5.6vw, 24px);
-    -webkit-text-stroke: 1.5px #05060a;
+    font-size: clamp(20px, 6vw, 28px);
+    -webkit-text-stroke: 2px #05060a;
   }
   .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-sub {
     font-size: 12px;
   }
   .karaoke-wait-state.karaoke-wait-strong .karaoke-wait-next {
-    font-size: clamp(14px, 4.2vw, 18px);
+    font-size: clamp(16px, 4.6vw, 22px);
   }
 
   .karaoke-queue-bar {
