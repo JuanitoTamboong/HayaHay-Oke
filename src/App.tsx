@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AudioLines, CheckCircle2, Disc3, FolderOpen, Headphones, Home, ListMusic,
   Loader2, Maximize2, Minimize2, Music2, Pause, Play, Plus, Search, Settings,
-  SlidersHorizontal, Square, Star, Trash2, Tv2, Upload, WandSparkles, X
+  SlidersHorizontal, Square, Star, Trash2, Tv2, Upload, WandSparkles, X,
+  Wifi, WifiOff, Copy, Check, Smartphone, Globe
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { Midi } from '@tonejs/midi';
@@ -34,6 +35,173 @@ type RawLyricEvent = { time: number; text: string; rawText: string; };
 type DeleteTarget =
   | { kind: 'builtin'; sf: SoundFontOption }
   | { kind: 'uploaded'; sf: SoundFontRecord };
+
+/* ---------- SAFE MIDI BUFFER ---------- */
+function toMidiBuffer(data: any): Uint8Array {
+  if (data instanceof Uint8Array) return new Uint8Array(data);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (Array.isArray(data)) return Uint8Array.from(data);
+  if (data && typeof data === 'object' && 'data' in data && Array.isArray((data as any).data)) {
+    return Uint8Array.from((data as any).data);
+  }
+  if (typeof data === 'string') {
+    try {
+      const bin = atob(data);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return arr;
+    } catch {}
+  }
+  throw new Error('Invalid MIDI data — cannot convert to buffer.');
+}
+
+function bufferToBase64(buf: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < buf.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, buf.subarray(i, i + chunk) as any);
+  }
+  return btoa(bin);
+}
+
+/* ---------- OFFLINE REMOTE CONTROL (LAN WebSocket) ---------- */
+type RemoteCommand =
+  | { type: 'play' } | { type: 'pause' } | { type: 'stop' }
+  | { type: 'next' } | { type: 'prev' }
+  | { type: 'seek'; time: number }
+  | { type: 'reserve'; songId: string }
+  | { type: 'clearQueue' }
+  | { type: 'toggleAutoNext' }
+  | { type: 'setVolume'; value: number }
+  | { type: 'startSong'; songId: string };
+
+type RemoteState = {
+  playingTitle: string | null;
+  playingArtist: string | null;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  queue: { id: string; title: string; artist: string }[];
+  autoNext: boolean;
+  activeLine: string | null;
+  nextLine: string | null;
+  volume?: number;
+  library?: { id: string; title: string; artist: string }[];
+};
+
+const WS_PORT = 8787;
+let detectedLanIp: string | null = null;
+
+const makeWsUrl = (room: string) => {
+  const host = detectedLanIp || window.location.hostname || 'localhost';
+  return `ws://${host}:${WS_PORT}?room=${encodeURIComponent(room)}`;
+};
+const makeRoomId = () => Math.random().toString(36).slice(2, 7).toUpperCase();
+
+class OfflineRemoteHost {
+  private ws: WebSocket | null = null;
+  private roomId: string;
+  private reconnectTimer: number | null = null;
+  private closed = false;
+  private currentHost: string | null = null;
+  private onServerInfo?: (ip: string) => void;
+
+  constructor(
+    private onCommand: (cmd: RemoteCommand) => void,
+    private onStateRequest: () => RemoteState,
+    onServerInfo?: (ip: string) => void,
+  ) {
+    this.onServerInfo = onServerInfo;
+    let saved = '';
+    try { saved = localStorage.getItem('hayahay_remote_room') || ''; } catch {}
+    if (!saved) {
+      saved = makeRoomId();
+      try { localStorage.setItem('hayahay_remote_room', saved); } catch {}
+    }
+    this.roomId = saved;
+  }
+  getRoomId() { return this.roomId; }
+
+  setHost(host: string) {
+    if (!host || this.currentHost === host) return;
+    this.currentHost = host;
+    detectedLanIp = host;
+    try { this.ws?.close(); } catch {}
+    this.ws = null;
+    if (!this.closed) this.connect();
+  }
+
+  start() {
+    this.closed = false;
+    this.connect();
+  }
+
+  private sendStateNow() {
+    if (this.ws?.readyState === 1) {
+      const state = this.onStateRequest();
+      this.ws.send(JSON.stringify({ type: 'state', state }));
+    }
+  }
+
+  private connect() {
+    if (this.closed) return;
+    try {
+      this.ws = new WebSocket(makeWsUrl(this.roomId));
+    } catch { this.scheduleReconnect(); return; }
+
+    this.ws.onopen = () => {
+      this.ws?.send(JSON.stringify({ type: 'hello', room: this.roomId, role: 'host' }));
+      console.log('[OfflineRemoteHost] connected — room:', this.roomId);
+      // Ipadala agad ang state pagka-open
+      setTimeout(() => this.sendStateNow(), 150);
+      setTimeout(() => this.sendStateNow(), 600);
+    };
+
+    this.ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'command') {
+          this.onCommand(msg.command);
+        } else if (msg.type === 'getState') {
+          // Sagutin agad ang getState (kasama ang library)
+          this.sendStateNow();
+          setTimeout(() => this.sendStateNow(), 300);
+        } else if (msg.type === 'hello' || msg.type === 'hello-ok') {
+          // Kapag may bagong remote na nag-connect, ipadala agad ang state
+          this.sendStateNow();
+          setTimeout(() => this.sendStateNow(), 300);
+        } else if (msg.type === 'serverInfo' && msg.ip) {
+          detectedLanIp = msg.ip;
+          this.onServerInfo?.(msg.ip);
+        }
+      } catch {}
+    };
+    this.ws.onclose = () => { if (!this.closed) this.scheduleReconnect(); };
+    this.ws.onerror = () => { try { this.ws?.close(); } catch {} };
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, 2000);
+  }
+
+  broadcast(state: RemoteState) {
+    if (this.ws?.readyState === 1) {
+      this.ws.send(JSON.stringify({ type: 'state', state }));
+    }
+  }
+
+  destroy() {
+    this.closed = true;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    try { this.ws?.close(); } catch {}
+    this.ws = null;
+  }
+}
 
 const nav = [
   { name: 'Home' as Page, icon: Home },
@@ -211,7 +379,16 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // ── Post-song score state ──
+  const [remoteRoomId, setRemoteRoomId] = useState<string>('');
+  const [copiedRoom, setCopiedRoom] = useState(false);
+  const [netInfo, setNetInfo] = useState<{
+    online: boolean; type: string; effectiveType?: string; localIp?: string;
+  }>({
+    online: navigator.onLine,
+    type: 'unknown',
+    localIp: undefined,
+  });
+
   const [scoreSummary, setScoreSummary] = useState<ScoreSummary | null>(null);
   const [showScoreModal, setShowScoreModal] = useState(false);
   const [pendingNextSong, setPendingNextSong] = useState<Song | null>(null);
@@ -234,10 +411,22 @@ export default function App() {
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const fxRef = useRef<AudioFxSettings>(fx);
 
+  const remoteHostRef = useRef<OfflineRemoteHost | null>(null);
+  const lastBroadcastRef = useRef(0);
+
   const autoNextRef = useRef(autoNext);
   const queueRef = useRef(queue);
+  const songsRef = useRef<Song[]>([]);
+  const playingSongRef = useRef<Song | null>(null);
+  const isPlayingRef = useRef(isPlaying);
+  const currentTimeRef = useRef(currentTime);
+
   useEffect(() => { autoNextRef.current = autoNext; }, [autoNext]);
   useEffect(() => { queueRef.current = queue; }, [queue]);
+  useEffect(() => { songsRef.current = songs; }, [songs]);
+  useEffect(() => { playingSongRef.current = playingSong; }, [playingSong]);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
+  useEffect(() => { currentTimeRef.current = currentTime; }, [currentTime]);
 
   useEffect(() => {
     fxRef.current = fx;
@@ -250,6 +439,45 @@ export default function App() {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  /* ---------- NETWORK INFO ---------- */
+  useEffect(() => {
+    const updateOnline = () => setNetInfo(p => ({ ...p, online: navigator.onLine }));
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+
+    const conn = (navigator as any).connection;
+    const readConn = () => {
+      if (!conn) return;
+      setNetInfo(p => ({ ...p, type: conn.type || 'unknown', effectiveType: conn.effectiveType }));
+    };
+    readConn();
+    conn?.addEventListener?.('change', readConn);
+
+    let pc: RTCPeerConnection | null = null;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [] });
+      pc.createDataChannel('');
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) return;
+        const m = /([0-9]{1,3}(\.[0-9]{1,3}){3})/.exec(e.candidate.candidate);
+        if (m && !m[1].startsWith('127.') && !m[1].startsWith('169.254.')) {
+          const ip = m[1];
+          setNetInfo(p => ({ ...p, localIp: ip }));
+          remoteHostRef.current?.setHost(ip);
+          console.log('[NetInfo] valid LAN IP:', ip);
+        }
+      };
+      pc.createOffer().then(o => pc!.setLocalDescription(o)).catch(() => {});
+    } catch {}
+
+    return () => {
+      window.removeEventListener('online', updateOnline);
+      window.removeEventListener('offline', updateOnline);
+      conn?.removeEventListener?.('change', readConn);
+      try { pc?.close(); } catch {}
+    };
   }, []);
 
   async function refreshSongs() {
@@ -355,7 +583,18 @@ export default function App() {
       }
 
       const savedQueue = localStorage.getItem(QUEUE_STORAGE_KEY);
-      if (savedQueue) { const parsedQ = JSON.parse(savedQueue) as Song[]; if (Array.isArray(parsedQ)) setQueue(parsedQ); }
+      if (savedQueue) {
+        const parsedQ = JSON.parse(savedQueue);
+        if (Array.isArray(parsedQ)) {
+          const restored = parsedQ.map((s: any) => ({
+            ...s,
+            midiData: typeof s.midiData === 'string'
+              ? toMidiBuffer(s.midiData)
+              : s.midiData
+          }));
+          setQueue(restored as Song[]);
+        }
+      }
       localStorage.removeItem('hayahay_sf_custom_url_v1');
       localStorage.removeItem('hayahay_sf_custom_name_v1');
     } catch {}
@@ -444,7 +683,11 @@ export default function App() {
     setQueue(next);
     try {
       localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(next.map(s => ({
-        id: s.id, title: s.title, artist: s.artist, durationSeconds: s.durationSeconds, midiData: s.midiData
+        id: s.id,
+        title: s.title,
+        artist: s.artist,
+        durationSeconds: s.durationSeconds,
+        midiData: bufferToBase64(toMidiBuffer(s.midiData)),
       }))));
     } catch {}
   }
@@ -456,14 +699,13 @@ export default function App() {
   async function playReservedNow() { const next = queue[0]; if (!next) return; persistQueue(queue.slice(1)); await startKaraoke(next); }
 
   async function startKaraoke(song: Song) {
-    if (!song.midiData) return;
+    if (!song?.midiData) return;
     if (introTimerRef.current) window.clearTimeout(introTimerRef.current);
     setSelected(null); stopPlayback(); loadedSongIdRef.current = null; songEndedRef.current = false;
     setPlayingSong(song); setPage('Karaoke'); setCurrentTime(0); setPlayerDuration(song.durationSeconds || 0); setIsPlaying(false);
     setActiveBgIndex(Math.floor(Math.random() * Math.max(1, backgrounds.length)));
     setShowIntroLogo(true);
 
-    // Reset score state
     setScoreSummary(null);
     setShowScoreModal(false);
     setPendingNextSong(null);
@@ -473,7 +715,8 @@ export default function App() {
     }
 
     try {
-      const midi = new Midi(song.midiData.slice(0));
+      const buf = toMidiBuffer(song.midiData);
+      const midi = new Midi(buf.slice(0));
       if (midi.duration) setPlayerDuration(midi.duration);
       let rawEvents: RawLyricEvent[] = [];
       if (song.lyrics?.length) rawEvents = song.lyrics.map(l => ({
@@ -516,17 +759,21 @@ export default function App() {
         setShowIntroLogo(false);
         void playSongImmediate(song);
       }, 1500);
-    } catch { setTimedLines([]); setShowIntroLogo(false); }
+    } catch (err) {
+      console.error('startKaraoke error:', err);
+      setTimedLines([]); setShowIntroLogo(false);
+    }
   }
 
   async function playSongImmediate(song: Song) {
-    if (!song.midiData) return;
+    if (!song?.midiData) return;
     try {
       const { seq } = await ensureSynth();
       const ctx = audioCtxRef.current!;
       if (ctx.state === 'suspended') await ctx.resume();
       seq.pause();
-      (seq as any).loadNewSongList([{ binary: song.midiData.slice(0) }]);
+      const buf = toMidiBuffer(song.midiData);
+      (seq as any).loadNewSongList([{ binary: buf.slice(0) }]);
       loadedSongIdRef.current = song.id;
       seq.currentTime = 0; setCurrentTime(0);
       seq.play(); setIsPlaying(true); songEndedRef.current = false;
@@ -535,10 +782,15 @@ export default function App() {
         const seqNow = seqRef.current;
         if (!seqNow) return;
 
+        // Kung naka-pause, huwag ituloy ang pag-check ng song end
+        if (!isPlayingRef.current) {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+
         const t = seqNow.currentTime;
         setCurrentTime(t >= 0 ? t : 0);
 
-        // Silent score update (no live state setter — only tracker)
         const tracker = scoreTrackerRef.current;
         if (tracker) tracker.update(t);
 
@@ -559,7 +811,7 @@ export default function App() {
       };
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
-      console.error(err);
+      console.error('playSongImmediate error:', err);
       setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
     }
   }
@@ -693,7 +945,6 @@ export default function App() {
     if (songEndedRef.current) return;
     songEndedRef.current = true;
 
-    // Finalize score + show result modal
     const tracker = scoreTrackerRef.current;
     let summary: ScoreSummary = {
       score: 0, wordsHit: 0, wordsTotal: 0,
@@ -707,12 +958,10 @@ export default function App() {
 
     stopPlayback();
 
-    // Show modal with reward sound
     setScoreSummary(summary);
     setShowScoreModal(true);
     playRewardForScore(summary.score, summary.voiceDetected);
 
-    // Remember what plays next; only start after modal is closed
     if (autoNextRef.current && queueRef.current.length > 0) {
       const [next, ...rest] = queueRef.current;
       persistQueue(rest);
@@ -743,31 +992,53 @@ export default function App() {
     if (current) void startKaraoke(current);
   }
 
-  async function playPause() {
-    if (!playingSong?.midiData) return;
-    if (isPlaying) {
-      seqRef.current?.pause(); setIsPlaying(false);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current); return;
-    }
+  /* ---------- PLAY / PAUSE (FIXED) ---------- */
+  function pausePlayback() {
+    try { seqRef.current?.pause(); } catch {}
+    setIsPlaying(false);
+    window.setTimeout(() => {
+      remoteHostRef.current?.broadcast(buildRemoteState());
+    }, 50);
+  }
+
+  async function playPlayback() {
+    const currentSong = playingSongRef.current;
+    if (!currentSong?.midiData) return;
     try {
-      const { seq } = await ensureSynth(); const ctx = audioCtxRef.current!;
+      const { seq } = await ensureSynth();
+      const ctx = audioCtxRef.current!;
       if (ctx.state === 'suspended') await ctx.resume();
-      if (loadedSongIdRef.current !== playingSong.id) {
-        seq.pause(); (seq as any).loadNewSongList([{ binary: playingSong.midiData.slice(0) }]);
-        loadedSongIdRef.current = playingSong.id; seq.currentTime = 0;
-      } else if (currentTime > 0) seq.currentTime = currentTime;
-      seq.play(); setIsPlaying(true); songEndedRef.current = false;
+
+      if (loadedSongIdRef.current !== currentSong.id) {
+        const buf = toMidiBuffer(currentSong.midiData);
+        seq.pause();
+        (seq as any).loadNewSongList([{ binary: buf.slice(0) }]);
+        loadedSongIdRef.current = currentSong.id;
+        seq.currentTime = 0;
+      } else if (currentTimeRef.current > 0) {
+        seq.currentTime = currentTimeRef.current;
+      }
+
+      seq.play();
+      setIsPlaying(true);
+      songEndedRef.current = false;
 
       const tick = () => {
         const seqNow = seqRef.current;
         if (!seqNow) return;
+
+        if (!isPlayingRef.current) {
+          rafRef.current = requestAnimationFrame(tick);
+          return;
+        }
+
         const t = seqNow.currentTime;
         setCurrentTime(t >= 0 ? t : 0);
 
         const tracker = scoreTrackerRef.current;
         if (tracker) tracker.update(t);
 
-        let maxDur = playerDuration || playingSong.durationSeconds || 0;
+        let maxDur = playerDuration || currentSong.durationSeconds || 0;
         const anySeq = seqNow as any;
         if (maxDur <= 0 && typeof anySeq.duration === 'number' && anySeq.duration > 0) {
           maxDur = anySeq.duration;
@@ -783,15 +1054,36 @@ export default function App() {
         rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
-    } catch (err) { console.error(err); setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.'); }
+
+      window.setTimeout(() => {
+        remoteHostRef.current?.broadcast(buildRemoteState());
+      }, 50);
+    } catch (err) {
+      console.error('playPlayback error:', err);
+      setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
+    }
+  }
+
+  async function playPause() {
+    if (isPlayingRef.current) {
+      pausePlayback();
+    } else {
+      await playPlayback();
+    }
   }
 
   function stopPlayback() {
     try { seqRef.current?.pause(); if (seqRef.current) seqRef.current.currentTime = 0; } catch {}
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
     if (introTimerRef.current) { window.clearTimeout(introTimerRef.current); introTimerRef.current = null; }
     setShowIntroLogo(false);
     setCurrentTime(0); setIsPlaying(false);
+    window.setTimeout(() => {
+      remoteHostRef.current?.broadcast(buildRemoteState());
+    }, 50);
   }
 
   async function toggleFullscreen() {
@@ -922,6 +1214,120 @@ export default function App() {
   }
 
   const karaokeIdleView = page === 'Karaoke' && !playingSong;
+
+  /* ---------- OFFLINE REMOTE HOST ---------- */
+  function buildRemoteState(): RemoteState {
+    const ai = activeLyricIndex;
+    const a = ai >= 0 ? timedLines[ai] : null;
+    const n = ai + 1 < timedLines.length ? timedLines[ai + 1] : null;
+    return {
+      playingTitle: playingSongRef.current?.title ?? null,
+      playingArtist: playingSongRef.current?.artist ?? null,
+      isPlaying: isPlayingRef.current,
+      currentTime: currentTimeRef.current,
+      duration: playerDuration,
+      queue: queueRef.current.map(q => ({ id: q.id, title: q.title, artist: q.artist })),
+      autoNext: autoNextRef.current,
+      activeLine: a?.text ?? null,
+      nextLine: n?.text ?? null,
+      volume: fxRef.current.speakerGain,
+      library: songsRef.current.map(s => ({ id: s.id, title: s.title, artist: s.artist })),
+    };
+  }
+
+  function handleRemoteCommand(cmd: RemoteCommand) {
+    console.log('[RemoteHost] command:', cmd);
+    switch (cmd.type) {
+      case 'play': void playPlayback(); break;
+      case 'pause': pausePlayback(); break;
+      case 'stop': stopPlayback(); break;
+      case 'next': {
+        const [next, ...rest] = queueRef.current;
+        if (next) {
+          persistQueue(rest);
+          void startKaraoke(next);
+          break;
+        }
+        const lib = songsRef.current;
+        if (lib.length === 0) break;
+        const cur = playingSongRef.current;
+        if (!cur) { void startKaraoke(lib[0]); break; }
+        const idx = lib.findIndex(s => s.id === cur.id);
+        if (idx >= 0 && idx < lib.length - 1) void startKaraoke(lib[idx + 1]);
+        else void startKaraoke(cur);
+        break;
+      }
+      case 'prev':
+        if (playingSongRef.current) void startKaraoke(playingSongRef.current);
+        break;
+      case 'seek':
+        if (seqRef.current) seqRef.current.currentTime = cmd.time;
+        setCurrentTime(cmd.time);
+        currentTimeRef.current = cmd.time;
+        break;
+      case 'reserve': {
+        const s = songsRef.current.find(x => x.id === cmd.songId);
+        if (s) reserveSong(s);
+        break;
+      }
+      case 'clearQueue': clearQueue(); break;
+      case 'toggleAutoNext': setAutoNext(v => !v); break;
+      case 'startSong': {
+        const s = songsRef.current.find(x => x.id === cmd.songId);
+        if (s) void startKaraoke(s);
+        break;
+      }
+      case 'setVolume': setFx(p => ({ ...p, speakerGain: cmd.value })); break;
+    }
+  }
+
+  useEffect(() => {
+    const host = new OfflineRemoteHost(
+      handleRemoteCommand,
+      buildRemoteState,
+      (ip) => setNetInfo(p => ({ ...p, localIp: ip })),
+    );
+    host.start();
+    remoteHostRef.current = host;
+    setRemoteRoomId(host.getRoomId());
+    return () => { host.destroy(); remoteHostRef.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const now = Date.now();
+    if (now - lastBroadcastRef.current < 250) return;
+    lastBroadcastRef.current = now;
+    remoteHostRef.current?.broadcast(buildRemoteState());
+  }, [playingSong, isPlaying, currentTime, queue, autoNext, timedLines, activeLyricIndex, songs, fx.speakerGain]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      remoteHostRef.current?.broadcast(buildRemoteState());
+    }, 400);
+    return () => clearTimeout(t);
+  }, [songs.length, playingSong?.id]);
+
+  // Auto-broadcast kapag na-load na ang songs mula sa IndexedDB
+  useEffect(() => {
+    if (songs.length > 0) {
+      const t = setTimeout(() => {
+        remoteHostRef.current?.broadcast(buildRemoteState());
+      }, 300);
+      return () => clearTimeout(t);
+    }
+  }, [songs.length]);
+
+  // Periodic broadcast every 2s para laging updated ang remote
+  useEffect(() => {
+    const timer = setInterval(() => {
+      remoteHostRef.current?.broadcast(buildRemoteState());
+    }, 2000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hasValidLanIp = Boolean(netInfo.localIp && !netInfo.localIp.startsWith('169.254.'));
 
   return (
     <div className="app-shell">
@@ -1299,6 +1705,79 @@ export default function App() {
                 <span className="status-tag good">ENABLED</span>
               </div>
 
+              {/* ===== REMOTE CONTROL + NETWORK INFO ===== */}
+              <div className="settings-section">
+                <div className="settings-section-head">
+                  <div>
+                    <div className="eyebrow">REMOTE CONTROL</div>
+                    <h2>Connect a Remote</h2>
+                    <p className="muted">
+                      Buksan ang <strong>HayaHay Remote App</strong> sa iyong phone (same WiFi), ilagay ang IP at Room Code sa ibaba.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="engine-card">
+                  <div className="engine-icon">
+                    {netInfo.online ? <Wifi /> : <WifiOff />}
+                  </div>
+                  <div>
+                    <strong>
+                      {netInfo.online ? 'ONLINE' : 'OFFLINE'}
+                      {netInfo.type && netInfo.type !== 'unknown' ? ` · ${netInfo.type.toUpperCase()}` : ''}
+                    </strong>
+                    <small>
+                      {netInfo.localIp
+                        ? netInfo.localIp.startsWith('169.254.')
+                          ? `⚠️ APIPA (${netInfo.localIp}) — hindi maaabot ng phone. Ayusin ang WiFi DHCP.`
+                          : `Local IP: ${netInfo.localIp} · ${netInfo.effectiveType || 'LAN'}`
+                        : 'Local IP not detected — siguraduhing naka-WiFi'}
+                    </small>
+                  </div>
+                  <span className={`status-tag ${netInfo.online && hasValidLanIp ? 'good' : ''}`}>
+                    {netInfo.online && hasValidLanIp ? 'READY' : 'CHECK NETWORK'}
+                  </span>
+                </div>
+
+                <div className="engine-card" style={{ marginTop: '12px' }}>
+                  <div className="engine-icon"><Smartphone /></div>
+                  <div style={{ flex: 1 }}>
+                    <strong>Room Code</strong>
+                    <div style={{ fontSize: '1.6rem', letterSpacing: '6px', fontWeight: 700, color: '#c4b5fd', marginTop: '4px' }}>
+                      {remoteRoomId || '…'}
+                    </div>
+                  </div>
+                  <button
+                    className="secondary-btn"
+                    onClick={() => {
+                      if (!remoteRoomId) return;
+                      navigator.clipboard?.writeText(remoteRoomId);
+                      setCopiedRoom(true);
+                      setTimeout(() => setCopiedRoom(false), 1500);
+                    }}
+                  >
+                    {copiedRoom ? <Check size={14}/> : <Copy size={14}/>}
+                    {copiedRoom ? ' COPIED' : ' COPY'}
+                  </button>
+                </div>
+
+                <div className="notice" style={{ marginTop: '12px' }}>
+                  <Globe size={16} style={{ marginRight: 6, verticalAlign: 'middle' }}/>
+                  {hasValidLanIp ? (
+                    <>
+                      I-connect ang <strong>HayaHay Remote App</strong> gamit ang:
+                      <br />
+                      IP: <strong>{netInfo.localIp}</strong> &nbsp;·&nbsp; Port: <strong>{WS_PORT}</strong> &nbsp;·&nbsp; Room Code: <strong>{remoteRoomId || '…'}</strong>
+                    </>
+                  ) : (
+                    <>
+                      ⚠️ <strong>Hindi pa valid ang LAN IP</strong> ({netInfo.localIp || 'not detected'}).
+                      Siguraduhing naka-connect sa WiFi/router ang device (dapat <code>192.168.x.x</code> ang IP, hindi <code>169.254.x.x</code>).
+                    </>
+                  )}
+                </div>
+              </div>
+
               <div className="settings-section">
                 <div className="settings-section-head">
                   <div>
@@ -1563,7 +2042,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Post-song Score Result Modal with reward sound */}
       {showScoreModal && scoreSummary && (
         <ScoreResultModal
           summary={scoreSummary}
