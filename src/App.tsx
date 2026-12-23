@@ -11,6 +11,7 @@ import { db } from './services/libraryDb';
 import { importMidiFiles } from './services/importSongs';
 import { checkFluidSynth } from './services/fluidSynth';
 import { formatDuration } from './services/midiService';
+<<<<<<< HEAD
 import {
   loadStoredSoundfonts, importSoundfont, deleteSoundfont,
   revokeSoundfontUrls, type SoundFontRecord
@@ -31,6 +32,24 @@ type RawLyricEvent = { time: number; text: string; rawText: string; };
 type DeleteTarget =
   | { kind: 'builtin'; sf: SoundFontOption }
   | { kind: 'uploaded'; sf: SoundFontRecord };
+=======
+import type { LyricLine, Song } from './types/music';
+
+type Page = 'Home' | 'My Songs' | 'Karaoke' | 'MIDI Studio' | 'Backgrounds' | 'Settings';
+
+type ImportProgress = {
+  stage: 'scanning' | 'importing' | 'saving' | 'done';
+  done: number;
+  total: number;
+};
+
+type BackgroundItem = {
+  id: string;
+  url: string;
+  type: 'image' | 'video';
+  name: string;
+};
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 
 const nav = [
   { name: 'Home' as Page, icon: Home },
@@ -43,6 +62,7 @@ const nav = [
 
 const BG_STORAGE_KEY = 'hayahay_bgs_v1';
 const BG_SHUFFLE_KEY = 'hayahay_bg_shuffle';
+<<<<<<< HEAD
 const SF_STORAGE_KEY = 'hayahay_soundfont_v1';
 const DELETED_BUILTIN_SF_KEY = 'hayahay_deleted_builtin_sfs';
 const QUEUE_STORAGE_KEY = 'hayahay_queue_v1';
@@ -172,6 +192,22 @@ function buildTimedLinesFromRaw(rawEvents: RawLyricEvent[], songDuration = 0): T
     });
     return { time: ev.time, endTime, text, words };
   }).filter((x): x is TimedLine => x !== null);
+=======
+
+function parseLrc(text: string): LyricLine[] {
+  const lines: LyricLine[] = [];
+  const regex = /\[(\d{2}):(\d{2})(?:\.(\d{2,3}))?\](.*)/g;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    const mins = parseInt(match[1], 10);
+    const secs = parseInt(match[2], 10);
+    const ms = match[3] ? parseInt(match[3].padEnd(3, '0'), 10) : 0;
+    const time = mins * 60 + secs + ms / 1000;
+    const lyric = match[4].trim();
+    if (lyric) lines.push({ time, text: lyric });
+  }
+  return lines.sort((a, b) => a.time - b.time);
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 }
 
 export default function App() {
@@ -180,13 +216,17 @@ export default function App() {
   const [selected, setSelected] = useState<Song | null>(null);
   const [playingSong, setPlayingSong] = useState<Song | null>(null);
   const [query, setQuery] = useState('');
+<<<<<<< HEAD
   const [karaokeQuery, setKaraokeQuery] = useState('');
+=======
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [engineStatus, setEngineStatus] = useState('Checking MIDI engine…');
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [playerDuration, setPlayerDuration] = useState(0);
+<<<<<<< HEAD
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [timedLines, setTimedLines] = useState<TimedLine[]>([]);
   const [backgrounds, setBackgrounds] = useState<BackgroundItem[]>([]);
@@ -208,12 +248,20 @@ export default function App() {
   const [micActive, setMicActive] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+=======
+  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+
+  const [backgrounds, setBackgrounds] = useState<BackgroundItem[]>([]);
+  const [shuffleBg, setShuffleBg] = useState<boolean>(true);
+  const [activeBgIndex, setActiveBgIndex] = useState<number>(0);
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 
   const synthRef = useRef<WorkletSynthesizer | null>(null);
   const seqRef = useRef<Sequencer | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const loadedSongIdRef = useRef<string | null>(null);
+<<<<<<< HEAD
   const importLockRef = useRef(false);
   const loadedSoundfontIdRef = useRef<string | null>(null);
   const songEndedRef = useRef<boolean>(false);
@@ -238,6 +286,8 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+=======
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 
   async function refreshSongs() {
     try { const all = await db.songs.orderBy('addedAt').reverse().toArray(); setSongs(all); }
@@ -324,6 +374,7 @@ export default function App() {
     void refreshSongs();
     void refreshSoundfonts();
     void checkFluidSynth().then(setEngineStatus);
+<<<<<<< HEAD
     try {
       const deleted = new Set(getDeletedBuiltinIds());
       const visibleBuiltins = BUILTIN_SOUNDFONTS.filter(sf => !deleted.has(sf.id));
@@ -340,6 +391,20 @@ export default function App() {
       localStorage.removeItem('hayahay_sf_custom_url_v1');
       localStorage.removeItem('hayahay_sf_custom_name_v1');
     } catch {}
+=======
+
+    try {
+      const raw = localStorage.getItem(BG_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as BackgroundItem[];
+        if (Array.isArray(parsed)) setBackgrounds(parsed);
+      }
+      const shuffle = localStorage.getItem(BG_SHUFFLE_KEY);
+      if (shuffle !== null) setShuffleBg(shuffle === '1');
+    } catch {
+      // ignore corrupt storage
+    }
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
   }, []);
 
   useEffect(() => {
@@ -348,25 +413,50 @@ export default function App() {
       if (introTimerRef.current) window.clearTimeout(introTimerRef.current);
       try { seqRef.current?.pause(); audioCtxRef.current?.close(); } catch {}
       try {
+<<<<<<< HEAD
         micChainRef.current?.setMuted(true);
         micSourceRef.current?.disconnect();
         micStreamRef.current?.getTracks().forEach(t => t.stop());
         micChainRef.current?.dispose();
       } catch {}
+=======
+        seqRef.current?.pause();
+        audioCtxRef.current?.close();
+      } catch {
+        // ignore
+      }
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
     };
   }, []);
 
   useEffect(() => {
+<<<<<<< HEAD
     if (page !== 'Karaoke') return;
     if (!shuffleBg || backgrounds.length <= 1) return;
     const timer = setInterval(() => setActiveBgIndex(prev => (prev + 1) % backgrounds.length), 10000);
     return () => clearInterval(timer);
   }, [page, shuffleBg, backgrounds.length]);
+=======
+    if (page !== 'Karaoke' || !playingSong) return;
+    if (!shuffleBg || backgrounds.length <= 1) return;
+
+    const timer = setInterval(() => {
+      setActiveBgIndex(prev => (prev + 1) % backgrounds.length);
+    }, 12000);
+
+    return () => clearInterval(timer);
+  }, [page, playingSong, shuffleBg, backgrounds.length]);
+
+  const filtered = useMemo(() => songs.filter(song =>
+    `${song.title} ${song.artist}`.toLowerCase().includes(query.toLowerCase())
+  ), [songs, query]);
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 
   const filtered = useMemo(() => songs.filter(song => `${song.title} ${song.artist}`.toLowerCase().includes(query.toLowerCase())), [songs, query]);
   const karaokeFiltered = useMemo(() => songs.filter(song => `${song.title} ${song.artist}`.toLowerCase().includes(karaokeQuery.toLowerCase())), [songs, karaokeQuery]);
   const reserveFiltered = useMemo(() => songs.filter(song => `${song.title} ${song.artist}`.toLowerCase().includes(reserveSearch.toLowerCase())), [songs, reserveSearch]);
 
+<<<<<<< HEAD
   async function onImportFiles(rawFiles: File[]) {
     if (!rawFiles.length || importLockRef.current) return;
     importLockRef.current = true;
@@ -386,12 +476,32 @@ export default function App() {
                 const mime = ext === 'lrc' || ext === 'srt' ? 'text/plain' : 'audio/midi';
                 extractedFiles.push(new File([blob], base, { type: mime }));
               }
+=======
+    const rawFiles = Array.from(files);
+    setProgress({ stage: 'scanning', done: 0, total: rawFiles.length });
+
+    const extractedFiles: File[] = [];
+
+    for (let i = 0; i < rawFiles.length; i++) {
+      const file = rawFiles[i];
+      if (/\.zip$/i.test(file.name)) {
+        try {
+          const zip = await JSZip.loadAsync(file);
+          for (const [name, entry] of Object.entries(zip.files)) {
+            if (!entry.dir && /\.(mid|midi|lrc|kar)$/i.test(name)) {
+              const blob = await entry.async('blob');
+              const base = name.split('/').pop() || name;
+              const ext = base.split('.').pop()?.toLowerCase() || '';
+              const mime = ext === 'lrc' ? 'text/plain' : 'audio/midi';
+              extractedFiles.push(new File([blob], base, { type: mime }));
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
             }
           } catch {}
         } else if (/\.(mid|midi|kar|lrc|srt)$/i.test(file.name)) extractedFiles.push(file);
         if (i % 50 === 0 || i === rawFiles.length - 1) {
           setProgress({ stage: 'scanning', done: i + 1, total: rawFiles.length }); await new Promise(r => setTimeout(r, 0));
         }
+<<<<<<< HEAD
       }
       const midiLike = extractedFiles.filter(f => /\.(mid|midi|kar)$/i.test(f.name));
       const lrcLike = extractedFiles.filter(f => /\.(lrc|srt)$/i.test(f.name));
@@ -404,6 +514,34 @@ export default function App() {
       setProgress({ stage: 'done', done: midiLike.length, total: Math.max(1, midiLike.length) });
       setTimeout(() => setProgress(null), 1800);
     } catch (err) { console.error(err); setProgress(null); } finally { importLockRef.current = false; }
+=======
+      } else if (/\.(mid|midi|lrc|kar)$/i.test(file.name)) {
+        extractedFiles.push(file);
+      }
+      setProgress({ stage: 'scanning', done: i + 1, total: rawFiles.length });
+    }
+
+    const midiLike = extractedFiles.filter(f => /\.(mid|midi|kar)$/i.test(f.name));
+    if (!midiLike.length) {
+      setProgress(null);
+      return;
+    }
+
+    const dt = new DataTransfer();
+    extractedFiles.forEach(f => dt.items.add(f));
+
+    setProgress({ stage: 'importing', done: 0, total: midiLike.length });
+
+    await importMidiFiles(dt.files, (done, total) =>
+      setProgress({ stage: 'importing', done, total })
+    );
+
+    setProgress({ stage: 'saving', done: midiLike.length, total: midiLike.length });
+    await refreshSongs();
+
+    setProgress({ stage: 'done', done: midiLike.length, total: midiLike.length });
+    setTimeout(() => setProgress(null), 1800);
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
   }
 
   async function toggleFavorite(song: Song) {
@@ -420,6 +558,7 @@ export default function App() {
     await refreshSongs();
   }
 
+<<<<<<< HEAD
   function persistQueue(next: Song[]) {
     setQueue(next);
     try {
@@ -442,10 +581,24 @@ export default function App() {
     setPlayingSong(song); setPage('Karaoke'); setCurrentTime(0); setPlayerDuration(song.durationSeconds || 0); setIsPlaying(false);
     setActiveBgIndex(Math.floor(Math.random() * Math.max(1, backgrounds.length)));
     setShowIntroLogo(true);
+=======
+  async function startKaraoke(song: Song, autoPlay = true) {
+    if (!song.midiData) return;
+    setSelected(null);
+    stopPlayback();
+    loadedSongIdRef.current = null;
+    setPlayingSong(song);
+    setPage('Karaoke');
+    setCurrentTime(0);
+    setPlayerDuration(song.durationSeconds || 0);
+    setIsPlaying(false);
+    setActiveBgIndex(Math.floor(Math.random() * Math.max(1, backgrounds.length)));
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 
     try {
       const midi = new Midi(song.midiData.slice(0));
       if (midi.duration) setPlayerDuration(midi.duration);
+<<<<<<< HEAD
       let rawEvents: RawLyricEvent[] = [];
       if (song.lyrics?.length) rawEvents = song.lyrics.map(l => ({
         time: l.time,
@@ -485,10 +638,121 @@ export default function App() {
 
   async function playSongImmediate(song: Song) {
     if (!song.midiData) return;
+=======
+
+      let loadedLyrics: LyricLine[] = [];
+
+      if (song.lyrics?.length) {
+        loadedLyrics = song.lyrics;
+      }
+
+      if (!loadedLyrics.length) {
+        const parsedLyrics: LyricLine[] = [];
+        const bpm = midi.header.tempos[0]?.bpm || 120;
+        for (const track of midi.tracks) {
+          const rawTrack: any = track;
+          if (Array.isArray(rawTrack.lyrics)) {
+            for (const l of rawTrack.lyrics) {
+              if (l?.text && typeof l.ticks === 'number') {
+                parsedLyrics.push({
+                  time: l.ticks / midi.header.ppq / bpm * 60,
+                  text: String(l.text).trim()
+                });
+              }
+            }
+          }
+        }
+        if (parsedLyrics.length) loadedLyrics = parsedLyrics;
+      }
+
+      setLyrics(loadedLyrics);
+
+      if (autoPlay) {
+        await playSongDirect(song);
+      }
+    } catch {
+      setLyrics([]);
+    }
+  }
+
+  async function ensureSynth() {
+    if (synthRef.current && seqRef.current) {
+      return { synth: synthRef.current, seq: seqRef.current };
+    }
+
+    setIsLoadingAudio(true);
+    try {
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+
+      await ctx.audioWorklet.addModule('/spessasynth_processor.min.js');
+
+      const synth = new WorkletSynthesizer(ctx);
+      await synth.isReady;
+
+      const sfRes = await fetch('/soundfonts/default.sf2');
+      if (sfRes.ok) {
+        const sfBuf = await sfRes.arrayBuffer();
+        await synth.soundBankManager.addSoundBank(sfBuf, 'default');
+      }
+
+      synth.connect(ctx.destination);
+      const seq = new Sequencer(synth);
+
+      synthRef.current = synth;
+      seqRef.current = seq;
+      return { synth, seq };
+    } finally {
+      setIsLoadingAudio(false);
+    }
+  }
+
+  async function playSongDirect(song: Song) {
+    if (!song.midiData) return;
     try {
       const { seq } = await ensureSynth();
       const ctx = audioCtxRef.current!;
       if (ctx.state === 'suspended') await ctx.resume();
+
+      seq.pause();
+      (seq as any).loadNewSongList([{ binary: song.midiData.slice(0) }]);
+      loadedSongIdRef.current = song.id;
+      seq.currentTime = 0;
+      seq.play();
+      setIsPlaying(true);
+
+      const tick = () => {
+        if (!seqRef.current) return;
+        const t = seqRef.current.currentTime;
+        setCurrentTime(t >= 0 ? t : 0);
+        if (playerDuration > 0 && t >= playerDuration) {
+          stopPlayback();
+          return;
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      rafRef.current = requestAnimationFrame(tick);
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  async function playPause() {
+    if (!playingSong?.midiData) return;
+
+    if (isPlaying) {
+      seqRef.current?.pause();
+      setIsPlaying(false);
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      return;
+    }
+
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
+    try {
+      const { seq } = await ensureSynth();
+      const ctx = audioCtxRef.current!;
+      if (ctx.state === 'suspended') await ctx.resume();
+<<<<<<< HEAD
       seq.pause();
       (seq as any).loadNewSongList([{ binary: song.midiData.slice(0) }]);
       loadedSongIdRef.current = song.id;
@@ -500,11 +764,35 @@ export default function App() {
         const t = seqRef.current.currentTime; setCurrentTime(t >= 0 ? t : 0);
         const maxDur = playerDuration || song.durationSeconds || 0;
         if (maxDur > 0 && t >= maxDur - 0.05) { handleSongEnded(); return; }
+=======
+
+      if (loadedSongIdRef.current !== playingSong.id) {
+        seq.pause();
+        (seq as any).loadNewSongList([{ binary: playingSong.midiData.slice(0) }]);
+        loadedSongIdRef.current = playingSong.id;
+        seq.currentTime = 0;
+      } else if (currentTime > 0) {
+        seq.currentTime = currentTime;
+      }
+
+      seq.play();
+      setIsPlaying(true);
+
+      const tick = () => {
+        if (!seqRef.current) return;
+        const t = seqRef.current.currentTime;
+        setCurrentTime(t >= 0 ? t : 0);
+        if (playerDuration > 0 && t >= playerDuration) {
+          stopPlayback();
+          return;
+        }
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
         rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
     } catch (err) {
       console.error(err);
+<<<<<<< HEAD
       setSoundfontError(err instanceof Error ? err.message : 'Failed to load SoundFont.');
     }
   }
@@ -535,6 +823,17 @@ export default function App() {
     if (!sfBuf) {
       console.warn(`SoundFont "${activeSf.name}" failed to load, falling back to default.`);
       sfBuf = await tryFetch('/soundfonts/default.sf2');
+=======
+    }
+  }
+
+  function stopPlayback() {
+    try {
+      seqRef.current?.pause();
+      if (seqRef.current) seqRef.current.currentTime = 0;
+    } catch {
+      // ignore
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
     }
     if (!sfBuf) throw new Error('No valid SoundFont found. Please upload a .sf2 file in Settings.');
     return sfBuf;
@@ -692,6 +991,7 @@ export default function App() {
   };
 
   const activeLyricIndex = useMemo(() => {
+<<<<<<< HEAD
     if (!timedLines.length) return -1;
     let idx = -1;
     for (let i = 0; i < timedLines.length; i++) { if (timedLines[i].time <= currentTime) idx = i; else break; }
@@ -731,10 +1031,67 @@ export default function App() {
     setFx(prev => {
       const next = { ...prev };
       for (const k of keys) next[k] = DEFAULT_FX[k];
+=======
+    if (!lyrics.length) return -1;
+    let idx = 0;
+    for (let i = 0; i < lyrics.length; i++) {
+      if (lyrics[i].time <= currentTime) idx = i;
+      else break;
+    }
+    return idx;
+  }, [lyrics, currentTime]);
+
+  function onUploadBackgrounds(files: FileList | null) {
+    if (!files?.length) return;
+    const readers: Promise<BackgroundItem | null>[] = Array.from(files).map(file => {
+      const isVideo = file.type.startsWith('video/');
+      const isImage = file.type.startsWith('image/');
+      if (!isVideo && !isImage) return Promise.resolve(null);
+      return new Promise<BackgroundItem | null>(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          resolve({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            url: String(reader.result),
+            type: isVideo ? 'video' : 'image',
+            name: file.name
+          });
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+    });
+
+    void Promise.all(readers).then(results => {
+      const valid = results.filter((x): x is BackgroundItem => x !== null);
+      if (!valid.length) return;
+      setBackgrounds(prev => {
+        const next = [...prev, ...valid];
+        try {
+          localStorage.setItem(BG_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore quota
+        }
+        return next;
+      });
+    });
+  }
+
+  function removeBackground(id: string) {
+    setBackgrounds(prev => {
+      const next = prev.filter(b => b.id !== id);
+      try {
+        localStorage.setItem(BG_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      if (activeBgIndex >= next.length) setActiveBgIndex(0);
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
       return next;
     });
   }
 
+<<<<<<< HEAD
   function renderWordSpan(word: TimedWord & { idx: number }, lineIdx: number) {
     const now = currentTime;
     let fill = 0;
@@ -756,12 +1113,35 @@ export default function App() {
   }
 
   const karaokeIdleView = page === 'Karaoke' && !playingSong;
+=======
+  function clearAllBackgrounds() {
+    setBackgrounds([]);
+    setActiveBgIndex(0);
+    localStorage.removeItem(BG_STORAGE_KEY);
+  }
+
+  function toggleShuffle() {
+    setShuffleBg(prev => {
+      const next = !prev;
+      localStorage.setItem(BG_SHUFFLE_KEY, next ? '1' : '0');
+      return next;
+    });
+  }
+
+  const currentBg = backgrounds[activeBgIndex] || null;
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand brand-only-logo">
+<<<<<<< HEAD
           <div className="brand-mark brand-mark-logo"><img src="/images/HayaHay-logo.png" alt="HayaHay OKE" /></div>
+=======
+          <div className="brand-mark brand-mark-logo">
+            <img src="/images/HayaHay-logo.png" alt="HayaHay OKE" />
+          </div>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
         </div>
         <div className="nav-label">WORKSPACE</div>
         <nav>
@@ -836,20 +1216,47 @@ export default function App() {
                   <label className={`primary-btn upload-btn ${isImporting ? 'disabled' : ''}`}>
                     {isImporting ? <Loader2 size={17} className="spin"/> : <Upload size={17}/>}
                     {isImporting ? ' WAITING…' : ' IMPORT SONGS + LYRICS'}
+<<<<<<< HEAD
                     <input type="file" accept=".mid,.midi,.kar,.lrc,.srt,.zip,audio/midi,application/zip" multiple disabled={isImporting}
                       onChange={e => { const files = e.target.files ? Array.from(e.target.files) : []; e.target.value = ''; void onImportFiles(files); }} />
+=======
+                    <input
+                      type="file"
+                      accept=".mid,.midi,.kar,.lrc,.zip,audio/midi,application/zip"
+                      multiple
+                      disabled={isImporting}
+                      onChange={e => void onImport(e.target.files)}
+                    />
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
                   </label>
                   <label className={`primary-btn upload-btn ${isImporting ? 'disabled' : ''}`}>
                     <FolderOpen size={17}/> IMPORT FOLDER
+<<<<<<< HEAD
                     <input type="file" {...({ webkitdirectory: '' } as any)} multiple disabled={isImporting}
                       onChange={e => { const files = e.target.files ? Array.from(e.target.files) : []; e.target.value = ''; void onImportFiles(files); }} />
+=======
+                    <input
+                      type="file"
+                      {...({ webkitdirectory: '' } as any)}
+                      multiple
+                      disabled={isImporting}
+                      onChange={e => void onImport(e.target.files)}
+                    />
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
                   </label>
                 </div>
               </div>
               <div className="import-note">
                 <FolderOpen size={18}/>
+<<<<<<< HEAD
                 <div><strong>Auto lyrics matching supported</strong>
                   <small>Put a <code>.mid</code> and matching <code>.lrc</code> with the same name in a folder or ZIP. Lyrics attach automatically.</small></div>
+=======
+                <div>
+                  <strong>Auto lyrics matching supported</strong>
+                  <small>Put a <code>.mid</code> and matching <code>.lrc</code> with the same name in a folder or ZIP. Lyrics attach automatically.</small>
+                </div>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
               </div>
               <div className="search-row">
                 <div className="search-box">
@@ -863,6 +1270,7 @@ export default function App() {
 
           {page === 'Karaoke' && (
             <div className="karaoke-stage">
+<<<<<<< HEAD
               <div ref={stageRef} className={`karaoke-video-stage ${isFullscreen ? 'karaoke-fullscreen' : ''}`}>
                 {currentBg && currentBg.type === 'image' && (
                   <div key={currentBg.id} className="karaoke-bg-media bg-fade-in" style={{ backgroundImage: `url(${currentBg.url})` }} />
@@ -897,6 +1305,114 @@ export default function App() {
                         <span>CLOSE</span><X size={13} />
                       </button>
                     )}
+=======
+              {!playingSong ? (
+                <div className="empty-state large">
+                  <div className="empty-icon"><Tv2 size={38}/></div>
+                  <div className="eyebrow">YOUR STAGE IS WAITING</div>
+                  <h1>Karaoke <em>Player</em></h1>
+                  <p>Choose a song from My Songs to automatically start the karaoke stage.</p>
+                  <button className="primary-btn" onClick={() => setPage('My Songs')}>BROWSE MY SONGS</button>
+                </div>
+              ) : (
+                <div className="karaoke-video-stage">
+                  <div className="karaoke-stage-glow" />
+
+                  {currentBg && currentBg.type === 'image' && (
+                    <div
+                      key={currentBg.id}
+                      className="karaoke-bg-media bg-fade-in"
+                      style={{ backgroundImage: `url(${currentBg.url})` }}
+                    />
+                  )}
+                  {currentBg && currentBg.type === 'video' && (
+                    <video
+                      key={currentBg.id}
+                      className="karaoke-bg-media-video bg-fade-in"
+                      src={currentBg.url}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                    />
+                  )}
+
+                  <div className="karaoke-stage-top">
+                    <div>
+                      <div className="eyebrow">NOW PLAYING</div>
+                      <h2>{playingSong.title}</h2>
+                      <p>{playingSong.artist}</p>
+                    </div>
+                    <button className="text-btn" onClick={() => { stopPlayback(); setPlayingSong(null); }}>
+                      CLOSE ✕
+                    </button>
+                  </div>
+
+                  <div className="karaoke-lyrics-box">
+                    {lyrics.length > 0 && activeLyricIndex >= 0 ? (
+                      <>
+                        {activeLyricIndex > 0 && (
+                          <div className="karaoke-line prev">
+                            {lyrics[activeLyricIndex - 1].text}
+                          </div>
+                        )}
+                        <div className="karaoke-line current">
+                          {lyrics[activeLyricIndex].text}
+                        </div>
+                        {activeLyricIndex + 1 < lyrics.length && (
+                          <div className="karaoke-line next">
+                            {lyrics[activeLyricIndex + 1].text}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="karaoke-line current no-lyrics">
+                        No lyrics available. Import a matching .lrc file with the song to show lyrics.
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="karaoke-stage-controls">
+                    <button className="primary-btn" onClick={playPause} disabled={isLoadingAudio}>
+                      {isLoadingAudio
+                        ? <Loader2 size={18} className="spin"/>
+                        : isPlaying ? <Pause size={18}/> : <Play size={18}/>}
+                      {isLoadingAudio ? 'LOADING…' : isPlaying ? 'PAUSE' : 'PLAY'}
+                    </button>
+                    <button className="secondary-btn" onClick={stopPlayback}>
+                      <Square size={16}/> STOP
+                    </button>
+
+                    {backgrounds.length > 1 && (
+                      <button
+                        className={`secondary-btn ${shuffleBg ? 'active-toggle' : ''}`}
+                        onClick={toggleShuffle}
+                        title="Toggle background shuffle"
+                      >
+                        <WandSparkles size={14}/> SHUFFLE {shuffleBg ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+
+                    <div className="karaoke-progress-wrap">
+                      <input
+                        type="range"
+                        min={0}
+                        max={playerDuration || playingSong.durationSeconds || 1}
+                        step={0.1}
+                        value={Math.min(Math.max(0, currentTime), playerDuration || playingSong.durationSeconds || 1)}
+                        onChange={e => {
+                          const val = Number(e.target.value);
+                          setCurrentTime(val);
+                          if (seqRef.current) {
+                            seqRef.current.currentTime = val;
+                          }
+                        }}
+                      />
+                      <span className="karaoke-time">
+                        {formatDuration(currentTime)} / {formatDuration(playerDuration || playingSong.durationSeconds)}
+                      </span>
+                    </div>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
                   </div>
                 </div>
 
@@ -1053,10 +1569,20 @@ export default function App() {
                 <span className="status-tag">BRIDGE PENDING</span>
               </div>
               <div className="control-grid">
+<<<<<<< HEAD
                 <Control label="TEMPO" value={`${fx.tempoPercent}%`} detail="0.5× – 2.0×"/>
                 <Control label="KEY / TRANSPOSE" value={`${fx.transposeSemitones} semitones`} detail="-12 to +12"/>
                 <Control label="MASTER VOLUME" value={`${Math.round(fx.speakerGain * 100)}%`} detail="System volume"/>
                 <Control label="SOUNDFONT" value={activeSoundfont.name} detail="Selected in Settings"/>
+=======
+                <Control label="TEMPO" value="100%" detail="0.5× – 2.0×"/>
+                <Control label="KEY / TRANSPOSE" value="0 semitones" detail="-12 to +12"/>
+                <Control label="MASTER VOLUME" value="80%" detail="0 – 100%"/>
+                <Control label="SOUNDFONT" value="Loaded" detail="GeneralUser GS (.sf2)"/>
+              </div>
+              <div className="notice">
+                These controls are the planned interface. They become active after the native FluidSynth plugin and a compatible SoundFont are installed.
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
               </div>
               <div className="notice">These controls are the planned interface. They become active after the native FluidSynth plugin and a compatible SoundFont are installed.</div>
             </div>
@@ -1066,6 +1592,7 @@ export default function App() {
             <div className="studio-panel">
               <div className="eyebrow">MAKE IT YOUR STAGE</div>
               <h1>Background <em>Studio</em></h1>
+<<<<<<< HEAD
               <p className="muted">Upload multiple karaoke backgrounds (images or videos). When Shuffle is ON, the Karaoke stage cycles them every 10 seconds with a smooth crossfade.</p>
               <div className="bg-upload-actions">
                 <label className="primary-btn upload-btn">
@@ -1101,6 +1628,58 @@ export default function App() {
                       <div className="bg-card-footer">
                         <span title={bg.name}>{bg.name}</span>
                         <button className="icon-btn remove-btn" onClick={() => setBackgrounds(prev => { const next = prev.filter(b => b.id !== bg.id); try { localStorage.setItem(BG_STORAGE_KEY, JSON.stringify(next)); } catch {} if (activeBgIndex >= next.length) setActiveBgIndex(0); return next; })} title="Remove background"><X size={15}/></button>
+=======
+              <p className="muted">
+                Upload multiple karaoke backgrounds (images or videos). When Shuffle is ON, the Karaoke stage cycles them every 12 seconds with a smooth crossfade.
+              </p>
+
+              <div className="bg-upload-actions">
+                <label className="primary-btn upload-btn">
+                  <Upload size={17}/> UPLOAD BACKGROUNDS (IMAGE / VIDEO)
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    multiple
+                    onChange={e => onUploadBackgrounds(e.target.files)}
+                  />
+                </label>
+
+                <button
+                  className={`secondary-btn ${shuffleBg ? 'active-toggle' : ''}`}
+                  onClick={toggleShuffle}
+                >
+                  <WandSparkles size={14}/> SHUFFLE {shuffleBg ? 'ON' : 'OFF'}
+                </button>
+
+                {backgrounds.length > 0 && (
+                  <button className="secondary-btn" onClick={clearAllBackgrounds}>
+                    CLEAR ALL
+                  </button>
+                )}
+              </div>
+
+              {backgrounds.length > 0 && (
+                <div className="bg-grid">
+                  {backgrounds.map((bg, idx) => (
+                    <div
+                      key={bg.id}
+                      className={`bg-card ${idx === activeBgIndex ? 'bg-card-active' : ''}`}
+                    >
+                      {bg.type === 'image' ? (
+                        <img src={bg.url} alt={bg.name} className="bg-card-media" />
+                      ) : (
+                        <video src={bg.url} muted loop autoPlay playsInline className="bg-card-media" />
+                      )}
+                      <div className="bg-card-footer">
+                        <span title={bg.name}>{bg.name}</span>
+                        <button
+                          className="icon-btn remove-btn"
+                          onClick={() => removeBackground(bg.id)}
+                          title="Remove background"
+                        >
+                          <X size={15}/>
+                        </button>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
                       </div>
                     </div>
                   ))}
@@ -1282,13 +1861,28 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setSelected(null)}>
           <div className="song-modal" onClick={e => e.stopPropagation()}>
             <button className="close-btn" onClick={() => setSelected(null)}><X/></button>
+<<<<<<< HEAD
             <div className="modal-art modal-art-logo"><img src="/images/HayaHay-logo.png" alt="HayaHay OKE" /></div>
+=======
+            <div className="modal-art modal-art-logo">
+              <img src="/images/HayaHay-logo.png" alt="HayaHay OKE" />
+            </div>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
             <div className="eyebrow">SONG DETAILS</div>
             <h2>{selected.title}</h2>
             <p>{selected.artist}</p>
             <div className="detail-list">
+<<<<<<< HEAD
               <span>STATUS</span><b style={{ color: '#22c55e', display: 'inline-flex', alignItems: 'center', gap: '5px' }}><CheckCircle2 size={14}/> STORED LOCALLY</b>
               <span>LYRICS</span><b>{selected.lyrics?.length ? `${selected.lyrics.length} lines` : 'None'}</b>
+=======
+              <span>STATUS</span>
+              <b style={{ color: '#22c55e', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                <CheckCircle2 size={14}/> STORED LOCALLY
+              </b>
+              <span>LYRICS</span>
+              <b>{selected.lyrics?.length ? `${selected.lyrics.length} lines` : 'None'}</b>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
               <span>FORMAT</span><b>{selected.format}</b>
               <span>DURATION</span><b>{formatDuration(selected.durationSeconds)}</b>
               <span>MIDI TRACKS</span><b>{selected.trackCount ?? '—'}</b>
@@ -1296,7 +1890,13 @@ export default function App() {
               <span>FILE SIZE</span><b>{(selected.size / 1024).toFixed(1)} KB</b>
             </div>
             <div className="modal-actions">
+<<<<<<< HEAD
               <button className="primary-btn" onClick={() => void startKaraoke(selected)}><Play size={16}/> PLAY IN KARAOKE</button>
+=======
+              <button className="primary-btn" onClick={() => void startKaraoke(selected, true)}>
+                <Play size={16}/> PLAY IN KARAOKE
+              </button>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
             </div>
             <div className="notice">MIDI file indexed successfully and saved in your local library.</div>
           </div>
@@ -1404,7 +2004,14 @@ function SongTable({ songs, onSelect, onFavorite, onRemove }: { songs: Song[]; o
           <div className="song-cover"><Music2 size={19}/></div>
           <button className="song-info" onClick={() => onSelect(song)}>
             <strong>{song.title}</strong>
+<<<<<<< HEAD
             <small>{song.artist} · {song.format}{song.lyrics?.length ? ' · LRC' : ''}</small>
+=======
+            <small>
+              {song.artist} · {song.format}
+              {song.lyrics?.length ? ' · LRC' : ''}
+            </small>
+>>>>>>> 040c20173a6c01b7a0a334d4563c53f9f90049d8
           </button>
           <span className="stored-pill" title="Stored in local library"><CheckCircle2 size={13}/> STORED</span>
           <span className="song-meta">{formatDuration(song.durationSeconds)}</span>
